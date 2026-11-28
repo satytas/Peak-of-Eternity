@@ -1,4 +1,4 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/atmosphere.gd" id="2_atmo"]
@@ -7,6 +7,36 @@
 [ext_resource type="Script" path="res://scripts/audio_engine.gd" id="5_audio"]
 [ext_resource type="PackedScene" path="res://scenes/Player.tscn" id="6_player"]
 [ext_resource type="Script" path="res://scripts/hud.gd" id="7_hud"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_purple_body"]
+albedo_color = Color(0.58, 0.16, 0.88, 1)
+roughness = 0.45
+emission_enabled = true
+emission = Color(0.32, 0.06, 0.55, 1)
+emission_energy_multiplier = 0.6
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_creature_eye"]
+albedo_color = Color(0.95, 1, 0.25, 1)
+emission_enabled = true
+emission = Color(0.95, 1, 0.25, 1)
+emission_energy_multiplier = 2.0
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_body"]
+radius = 0.55
+height = 1.5
+
+[sub_resource type="SphereMesh" id="SphereMesh_head"]
+radius = 0.45
+height = 0.9
+
+[sub_resource type="SphereMesh" id="SphereMesh_eye"]
+radius = 0.1
+height = 0.2
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_horn"]
+top_radius = 0.02
+bottom_radius = 0.1
+height = 0.45
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -30,6 +60,38 @@ script = ExtResource("4_gear")
 script = ExtResource("5_audio")
 
 [node name="Player" parent="." instance=ExtResource("6_player")]
+
+[node name="TestPurpleCreature" type="Node3D" parent="."]
+transform = Transform3D(1.35, 0, 0, 0, 1.35, 0, 0, 0, 1.35, 0, 5.6, -17)
+
+[node name="Body" type="MeshInstance3D" parent="TestPurpleCreature"]
+mesh = SubResource("CapsuleMesh_body")
+surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
+
+[node name="Head" type="MeshInstance3D" parent="TestPurpleCreature"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.95, 0)
+mesh = SubResource("SphereMesh_head")
+surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
+
+[node name="EyeLeft" type="MeshInstance3D" parent="TestPurpleCreature"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.17, 1.02, 0.38)
+mesh = SubResource("SphereMesh_eye")
+surface_material_override/0 = SubResource("StandardMaterial3D_creature_eye")
+
+[node name="EyeRight" type="MeshInstance3D" parent="TestPurpleCreature"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.17, 1.02, 0.38)
+mesh = SubResource("SphereMesh_eye")
+surface_material_override/0 = SubResource("StandardMaterial3D_creature_eye")
+
+[node name="HornLeft" type="MeshInstance3D" parent="TestPurpleCreature"]
+transform = Transform3D(0.939693, 0.34202, 0, -0.34202, 0.939693, 0, 0, 0, 1, -0.28, 1.38, 0.05)
+mesh = SubResource("CylinderMesh_horn")
+surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
+
+[node name="HornRight" type="MeshInstance3D" parent="TestPurpleCreature"]
+transform = Transform3D(0.939693, -0.34202, 0, 0.34202, 0.939693, 0, 0, 0, 1, 0.28, 1.38, 0.05)
+mesh = SubResource("CylinderMesh_horn")
+surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("7_hud")

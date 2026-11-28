@@ -11,3 +11,7 @@ coverage/
 godot/.godot/
 godot/.mono/
 godot/export_presets.cfg
+
+# Private AI context & handoff notes (excluded from GitHub)
+.ai_notes/
+AI_*.md
