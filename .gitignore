@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Godot 4 editor cache & local state
+godot/.godot/
+godot/.mono/
+godot/export_presets.cfg

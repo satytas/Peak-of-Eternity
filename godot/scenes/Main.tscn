@@ -1,0 +1,35 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/atmosphere.gd" id="2_atmo"]
+[ext_resource type="Script" path="res://scripts/world.gd" id="3_world"]
+[ext_resource type="Script" path="res://scripts/gear.gd" id="4_gear"]
+[ext_resource type="Script" path="res://scripts/audio_engine.gd" id="5_audio"]
+[ext_resource type="PackedScene" path="res://scenes/Player.tscn" id="6_player"]
+[ext_resource type="Script" path="res://scripts/hud.gd" id="7_hud"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="Atmosphere" type="Node3D" parent="."]
+script = ExtResource("2_atmo")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="Atmosphere"]
+
+[node name="SunLight" type="DirectionalLight3D" parent="Atmosphere"]
+transform = Transform3D(0.707107, -0.5, 0.5, 0, 0.707107, 0.707107, -0.707107, -0.5, 0.5, 110, 170, 80)
+shadow_enabled = true
+
+[node name="MountainWorld" type="Node3D" parent="."]
+script = ExtResource("3_world")
+
+[node name="ClimbingGear" type="Node3D" parent="."]
+script = ExtResource("4_gear")
+
+[node name="AudioEngine" type="Node" parent="."]
+script = ExtResource("5_audio")
+
+[node name="Player" parent="." instance=ExtResource("6_player")]
+
+[node name="HUD" type="CanvasLayer" parent="."]
+script = ExtResource("7_hud")

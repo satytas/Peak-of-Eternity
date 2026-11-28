@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141e30"/>
+      <stop offset="100%" stop-color="#4b6b8f"/>
+    </linearGradient>
+    <linearGradient id="snow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f2f7fc"/>
+      <stop offset="100%" stop-color="#a8c3df"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#sky)"/>
+  <polygon points="10,112 52,34 86,112" fill="#2c3948"/>
+  <polygon points="48,112 84,22 120,112" fill="#3b4d63"/>
+  <polygon points="84,22 70,52 82,47 92,58 98,50" fill="url(#snow)"/>
+  <polygon points="52,34 42,54 51,50 58,58 63,53" fill="url(#snow)"/>
+</svg>

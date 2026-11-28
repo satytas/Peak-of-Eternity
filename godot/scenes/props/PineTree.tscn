@@ -1,0 +1,7 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/prop_preview_node.gd" id="1_prefab"]
+
+[node name="PineTree" type="Node3D"]
+script = ExtResource("1_prefab")
+prop_type = "PineTree"

@@ -1,0 +1,69 @@
+extends Node3D
+
+var settings: AscentSettings
+var atmosphere: MountainAtmosphere
+var world: MountainWorld
+var gear: ClimbingGear
+var audio: AscentAudio
+var player: AscentPlayer
+var hud: AscentHud
+
+
+func _ready() -> void:
+	if not Engine.is_embedded_in_editor():
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+	AscentPlayer.ensure_input_map()
+	settings = AscentSettings.load_from_disk()
+
+	atmosphere = get_node_or_null("Atmosphere") as MountainAtmosphere
+	if atmosphere == null:
+		atmosphere = MountainAtmosphere.new()
+		atmosphere.name = "Atmosphere"
+		add_child(atmosphere)
+	atmosphere.setup(settings)
+
+	world = get_node_or_null("MountainWorld") as MountainWorld
+	if world == null:
+		world = MountainWorld.new()
+		world.name = "MountainWorld"
+		add_child(world)
+	world.setup(settings)
+
+	gear = get_node_or_null("ClimbingGear") as ClimbingGear
+	if gear == null:
+		gear = ClimbingGear.new()
+		gear.name = "ClimbingGear"
+		add_child(gear)
+
+	audio = get_node_or_null("AudioEngine") as AscentAudio
+	if audio == null:
+		audio = AscentAudio.new()
+		audio.name = "AudioEngine"
+		add_child(audio)
+
+	player = get_node_or_null("Player") as AscentPlayer
+	if player == null:
+		player = AscentPlayer.new()
+		player.name = "Player"
+		add_child(player)
+	player.setup(settings, world, atmosphere, gear, audio)
+
+	hud = get_node_or_null("HUD") as AscentHud
+	if hud == null:
+		hud = AscentHud.new()
+		hud.name = "HUD"
+		add_child(hud)
+	hud.setup(settings)
+
+	player.hud_updated.connect(hud.on_hud_updated)
+	player.stage_changed.connect(hud.on_stage_changed)
+	player.badge_triggered.connect(hud.on_badge_triggered)
+	player.impact_flashed.connect(hud.on_impact_flashed)
+	player.help_toggled.connect(hud.toggle_help)
+
+	hud.settings_changed.connect(player.update_settings)
+	hud.start_requested.connect(player.start_game)
+	hud.settings_open_requested.connect(player.set_settings_open)
+
+	player.call_deferred("_emit_hud_immediate")
