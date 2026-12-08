@@ -2,51 +2,25 @@
 class_name MountainWorld
 extends Node3D
 
-const CHUNK_COLS: int = 16
-const DX: float = 2.5
-const CHUNK_W: float = CHUNK_COLS * DX
+const CHUNK_COLS: int = AscentTerrainGen.CHUNK_COLS
+const DX: float = AscentTerrainGen.DX
+const CHUNK_W: float = AscentTerrainGen.CHUNK_W
 
-const DY: float = 2.5
-const ROWS_PER_BAND: int = 16
-const BAND_H: float = DY * ROWS_PER_BAND
-const MAX_IN_FLIGHT: int = 16
-const CAVE_CELL_W: float = 140.0
-const CAVE_CELL_H: float = 90.0
-
-
-class ObstacleData:
-	var x: float
-	var y: float
-	var z: float
-	var radius: float
-	var top_y: float
-
-	func _init(px: float, py: float, pz: float, pr: float, ptop: float) -> void:
-		x = px
-		y = py
-		z = pz
-		radius = pr
-		top_y = ptop
-
-
-class ShelterData:
-	var x: float
-	var y: float
-	var z: float
-	var radius: float
-
-	func _init(px: float, py: float, pz: float, pr: float) -> void:
-		x = px
-		y = py
-		z = pz
-		radius = pr
+const DY: float = AscentTerrainGen.DY
+const ROWS_PER_BAND: int = AscentTerrainGen.ROWS_PER_BAND
+const BAND_H: float = AscentTerrainGen.BAND_H
+var _max_in_flight: int = 8
 
 
 class ChunkData:
 	var group: Node3D
 	var heights: PackedFloat32Array
-	var obstacles: Array[ObstacleData] = []
-	var shelters: Array[ShelterData] = []
+	var sub_y: int = 1
+	var obstacles: Array[AscentWorldFeatures.ObstacleData] = []
+	var shelters: Array[AscentWorldFeatures.ShelterData] = []
+	var anchors: Array[AscentWorldFeatures.AnchorPointData] = []
+	var caves: Array[AscentWorldFeatures.CaveColliderData] = []
+	var debug_inst: MeshInstance3D
 
 
 var settings: AscentSettings
@@ -59,26 +33,78 @@ var terrain_mat: ShaderMaterial
 var boulder_mat: ShaderMaterial
 var trunk_mat: ShaderMaterial
 var pine_mat: ShaderMaterial
+var snag_mat: ShaderMaterial
+var shrub_mat: ShaderMaterial
+var grass_mat: ShaderMaterial
+var log_mat: ShaderMaterial
+var water_mat: ShaderMaterial
 var ruin_mat: ShaderMaterial
 var flag_mat: ShaderMaterial
+var fissure_mat: ShaderMaterial
+var chunk_line_mat: ShaderMaterial
+var distant_mountain_mat: ShaderMaterial
 
 var boulder_meshes: Array[ArrayMesh] = []
-var trunk_mesh: ArrayMesh
-var pine_foliage_mesh: ArrayMesh
+var trunk_meshes: Array[ArrayMesh] = []
+var pine_foliage_meshes: Array[ArrayMesh] = []
+var snag_mesh: ArrayMesh
+var shrub_mesh: ArrayMesh
+var grass_mesh: ArrayMesh
+var pine_foliage_lod_meshes: Array[ArrayMesh] = []
+
+# Per-tile streaming visibility (Stage I chunks are ~80m x ~1000m strips, so props are split into
+# 80m x TILE_Z tiles that can be frustum-culled and distance-culled independently)
+const PROP_TILE_Z: float = 220.0
+const TREE_LOD_DIST: float = 340.0
+const GRASS_VIS_DIST: float = 260.0
+const SHRUB_VIS_DIST: float = 190.0
+const SMALL_STONE_VIS_DIST: float = 240.0
+var log_mesh: ArrayMesh
 var ruin_mesh: ArrayMesh
 var flag_pole_mesh: ArrayMesh
 var flag_pennant_mesh: ArrayMesh
 
 var _terrain_shader: Shader
 var _prop_shader: Shader
+var _foliage_shader: Shader
+var _grass_shader: Shader
+var _water_shader: Shader
+var _fissure_shader: Shader
+var _chunk_line_shader: Shader
+var _distant_mountain_shader: Shader
 
-# Async background chunk generation via WorkerThreadPool (keyed by Vector2i to prevent stale backlog/gaps)
+var chunk_debug_visible: bool = false
+var _cur_chunk_highlight_inst: MeshInstance3D
+var _distant_lod_inst: MeshInstance3D
+var _lod_center_x: float = 0.0
+var _last_highlight_cx: int = 999999
+var _last_highlight_band: int = 999999
+var _highlight_dirty: bool = true
+
+# Async background chunk & LOD generation via WorkerThreadPool (keyed by Vector2i to prevent stale backlog/gaps)
 var _queue_mutex := Mutex.new()
 var _in_flight: Dictionary = {}
 var _pending_payloads: Dictionary = {}
 var _active_task_ids: Array[int] = []
 var _generation_id: int = 0
 var _shutting_down: bool = false
+
+# Async Distant Mountain LOD worker state
+var _lod_mutex := Mutex.new()
+var _lod_in_flight: bool = false
+var _lod_pending_arrays: Dictionary = {}
+var _lod_pending_center_x: float = 0.0
+var _lod_task_id: int = -1
+
+# Cached wanted set + staggered node cleanup queue to eliminate per-frame allocations & free spikes
+var _last_stream_cx: int = 999999
+var _last_stream_band: int = 999999
+var _last_stream_dist: float = -1.0
+var _last_stream_px: float = 0.0
+var _last_stream_py: float = 0.0
+var _cached_wanted: Dictionary = {}
+var _ordered_wanted: Array[Vector2i] = []
+var _free_queue: Array[Node3D] = []
 
 
 func _ready() -> void:
@@ -98,6 +124,13 @@ func _exit_tree() -> void:
 		if not WorkerThreadPool.is_task_completed(tid):
 			WorkerThreadPool.wait_for_task_completion(tid)
 	_active_task_ids.clear()
+	if _lod_task_id != -1 and not WorkerThreadPool.is_task_completed(_lod_task_id):
+		WorkerThreadPool.wait_for_task_completion(_lod_task_id)
+	_lod_task_id = -1
+	for fn in _free_queue:
+		if is_instance_valid(fn):
+			fn.queue_free()
+	_free_queue.clear()
 
 
 func _init_resources() -> void:
@@ -106,32 +139,114 @@ func _init_resources() -> void:
 
 	_terrain_shader = load("res://scripts/shaders/mountain_curve_fog.gdshader")
 	_prop_shader = load("res://scripts/shaders/prop_curve_fog.gdshader")
+	_foliage_shader = load("res://scripts/shaders/foliage_wind.gdshader")
+	_grass_shader = load("res://scripts/shaders/grass_wind.gdshader")
+	_water_shader = load("res://scripts/shaders/water_stream.gdshader")
+	_fissure_shader = load("res://scripts/shaders/fissure_decal.gdshader")
+	_chunk_line_shader = load("res://scripts/shaders/chunk_debug_line.gdshader")
+	_distant_mountain_shader = load("res://scripts/shaders/distant_mountain_silhouette.gdshader")
 
 	terrain_mat = ShaderMaterial.new()
 	terrain_mat.shader = _terrain_shader
+	var terrain_texs: Dictionary = AscentPropMeshes.build_terrain_detail_textures()
+	terrain_mat.set_shader_parameter("u_detail_tex", terrain_texs["detail"])
+	terrain_mat.set_shader_parameter("u_normal_tex", terrain_texs["normal"])
 
-	boulder_mat = _make_prop_mat(Color.html("#5e6570"), 0.92, 0.0)
-	trunk_mat = _make_prop_mat(Color.html("#3b2c22"), 0.95, 0.0)
-	pine_mat = _make_prop_mat(Color.html("#1b3b28"), 0.90, 0.0)
+	boulder_mat = _make_prop_mat(Color.html("#74716b"), 0.92, 0.0)
+	trunk_mat = _make_prop_mat(Color.html("#6c5340"), 0.96, 0.0)
+	snag_mat = _make_prop_mat(Color.html("#948a7e"), 0.94, 0.0)
+	log_mat = _make_prop_mat(Color.html("#745a48"), 0.94, 0.0)
+
+	pine_mat = ShaderMaterial.new()
+	pine_mat.shader = _foliage_shader
+	pine_mat.set_shader_parameter("u_foliage_tex", AscentPropMeshes.build_pine_needle_texture())
+	pine_mat.set_shader_parameter("u_alpha_scissor", 0.38)
+	pine_mat.set_shader_parameter("u_albedo", Color.WHITE)
+	pine_mat.set_shader_parameter("u_roughness", 0.88)
+	pine_mat.set_shader_parameter("u_wind_strength", 0.22)
+
+	shrub_mat = ShaderMaterial.new()
+	shrub_mat.shader = _foliage_shader
+	shrub_mat.set_shader_parameter("u_foliage_tex", AscentPropMeshes.build_shrub_texture())
+	shrub_mat.set_shader_parameter("u_alpha_scissor", 0.40)
+	shrub_mat.set_shader_parameter("u_albedo", Color.WHITE)
+	shrub_mat.set_shader_parameter("u_roughness", 0.86)
+	shrub_mat.set_shader_parameter("u_wind_strength", 0.28)
+
+	grass_mat = ShaderMaterial.new()
+	grass_mat.shader = _grass_shader
+	grass_mat.set_shader_parameter("u_roughness", 0.85)
+	grass_mat.set_shader_parameter("u_wind_strength", 0.24)
+
+	water_mat = ShaderMaterial.new()
+	water_mat.shader = _water_shader
+	water_mat.render_priority = 2
+
 	ruin_mat = _make_prop_mat(Color.html("#363c48"), 0.86, 0.0)
 	flag_mat = _make_prop_mat(Color.html("#b8332a"), 0.80, 0.0)
+
+	fissure_mat = ShaderMaterial.new()
+	fissure_mat.shader = _fissure_shader
+	fissure_mat.set_shader_parameter("u_crack_tex", AscentWorldFeatures.make_fissure_texture())
+	fissure_mat.set_shader_parameter("u_roughness", 0.94)
+
+	chunk_line_mat = ShaderMaterial.new()
+	chunk_line_mat.shader = _chunk_line_shader
+
+	distant_mountain_mat = ShaderMaterial.new()
+	distant_mountain_mat.shader = _distant_mountain_shader
+	distant_mountain_mat.render_priority = -5
 
 	shared_materials = [
 		terrain_mat,
 		boulder_mat,
 		trunk_mat,
 		pine_mat,
+		snag_mat,
+		shrub_mat,
+		grass_mat,
+		log_mat,
+		water_mat,
 		ruin_mat,
 		flag_mat,
+		fissure_mat,
+		chunk_line_mat,
+		distant_mountain_mat,
 	]
 
 	boulder_meshes = [
 		AscentPropMeshes.build_boulder_mesh(0),
 		AscentPropMeshes.build_boulder_mesh(1),
 		AscentPropMeshes.build_boulder_mesh(2),
+		AscentPropMeshes.build_boulder_mesh(3),
+		AscentPropMeshes.build_boulder_mesh(4),
+		AscentPropMeshes.build_boulder_mesh(5),
+		AscentPropMeshes.build_boulder_mesh(6),
+		AscentPropMeshes.build_boulder_mesh(7),
+		AscentPropMeshes.build_boulder_mesh(8),
 	]
-	trunk_mesh = AscentPropMeshes.build_pine_trunk_mesh()
-	pine_foliage_mesh = AscentPropMeshes.build_pine_foliage_mesh(false)
+	trunk_meshes = [
+		AscentPropMeshes.build_pine_trunk_mesh(0),
+		AscentPropMeshes.build_pine_trunk_mesh(1),
+		AscentPropMeshes.build_pine_trunk_mesh(2),
+		AscentPropMeshes.build_pine_trunk_mesh(3),
+	]
+	pine_foliage_meshes = [
+		AscentPropMeshes.build_pine_foliage_mesh(0),
+		AscentPropMeshes.build_pine_foliage_mesh(1),
+		AscentPropMeshes.build_pine_foliage_mesh(2),
+		AscentPropMeshes.build_pine_foliage_mesh(3),
+	]
+	pine_foliage_lod_meshes = [
+		AscentPropMeshes.build_pine_foliage_mesh(0, true),
+		AscentPropMeshes.build_pine_foliage_mesh(1, true),
+		AscentPropMeshes.build_pine_foliage_mesh(2, true),
+		AscentPropMeshes.build_pine_foliage_mesh(3, true),
+	]
+	snag_mesh = AscentPropMeshes.build_dead_snag_mesh()
+	shrub_mesh = AscentPropMeshes.build_shrub_mesh()
+	grass_mesh = AscentPropMeshes.build_grass_tuft_mesh()
+	log_mesh = AscentPropMeshes.build_fallen_log_mesh()
 	ruin_mesh = AscentPropMeshes.build_monolith_mesh()
 	flag_pole_mesh = AscentPropMeshes.build_flag_pole_mesh()
 	flag_pennant_mesh = AscentPropMeshes.build_flag_pennant_mesh()
@@ -146,22 +261,29 @@ func _build_editor_preview() -> void:
 	var preview_bounds: AscentSettings.StageBounds = preview_settings.get_stage_bounds()
 	_init_resources()
 
-	# Keep editor lighting & fog neutral without shader curve distortion
 	for mat in shared_materials:
 		mat.set_shader_parameter("u_cam_pos", Vector3(0.0, 5.0, -15.0))
 		mat.set_shader_parameter("u_cam_right", Vector2(1.0, 0.0))
 		mat.set_shader_parameter("u_cam_fwd", Vector2(0.0, -1.0))
 		mat.set_shader_parameter("u_side_fog_strength", 0.0)
 		mat.set_shader_parameter("u_curve_amount", 0.0)
-		mat.set_shader_parameter("u_fog_density", 0.0028)
+		mat.set_shader_parameter("u_fog_density", 0.0021)
 		mat.set_shader_parameter("u_fog_color", Color.html("#9ab8d4"))
+		mat.set_shader_parameter("u_render_distance", 850.0)
+		mat.set_shader_parameter("u_horizon_fade_start", 0.80)
+		mat.set_shader_parameter("u_approach_fog", 0.0)
+		mat.set_shader_parameter("u_fog_wall_near", 850.0)
+		mat.set_shader_parameter("u_fog_wall_far", 850.0)
+		mat.set_shader_parameter("u_sky_top_color", Color.html("#5893d1"))
+		mat.set_shader_parameter("u_sky_curve", 0.16)
+		mat.set_shader_parameter("u_mist_band_strength", 0.0)
 
 	var preview_root := Node3D.new()
 	preview_root.name = "EditorPreview"
 	add_child(preview_root)
 
-	for band in range(-1, 3):
-		for cx in range(-2, 3):
+	for band in range(-1, 2):
+		for cx in range(-1, 2):
 			var payload: Dictionary = _build_chunk_payload(
 				cx,
 				band,
@@ -181,9 +303,12 @@ func setup(initial_settings: AscentSettings) -> void:
 	if old != null:
 		old.queue_free()
 
+	_max_in_flight = clampi(maxi(2, OS.get_processor_count() - 2), 4, 10)
 	settings = initial_settings.clone()
 	bounds = settings.get_stage_bounds()
 	_init_resources()
+	terrain_mat.set_shader_parameter("u_terrain_tex_enabled", 1.0 if settings.terrain_texture_enabled else 0.0)
+	_rebuild_distant_mountain_lod(0.0)
 
 
 func _make_prop_mat(col: Color, rough: float, metal: float) -> ShaderMaterial:
@@ -195,91 +320,144 @@ func _make_prop_mat(col: Color, rough: float, metal: float) -> ShaderMaterial:
 	return mat
 
 
+func create_shared_prop_material(col: Color = Color.WHITE, rough: float = 0.65, metal: float = 0.20) -> ShaderMaterial:
+	_init_resources()
+	var mat := _make_prop_mat(col, rough, metal)
+	shared_materials.append(mat)
+	return mat
+
+
 func get_bounds() -> AscentSettings.StageBounds:
 	return bounds
 
 
+func get_chunk_coords_at(px: float, py: float) -> Vector2i:
+	return Vector2i(int(floorf(px / CHUNK_W)), int(floorf(py / BAND_H)))
+
+
+func set_chunk_debug_visible(vis: bool, px: float, py: float) -> void:
+	if chunk_debug_visible == vis:
+		return
+	chunk_debug_visible = vis
+	for key_var in active_chunks.keys():
+		var key: Vector2i = key_var
+		var data: ChunkData = active_chunks[key]
+		if vis:
+			if data.debug_inst == null:
+				data.debug_inst = _make_chunk_debug_inst(key.x, key.y, data.heights, data.sub_y)
+				data.group.add_child(data.debug_inst)
+			data.debug_inst.visible = true
+		elif data.debug_inst != null:
+			data.debug_inst.visible = false
+
+	_highlight_dirty = true
+	if vis:
+		_update_cur_chunk_highlight(px, py)
+	elif is_instance_valid(_cur_chunk_highlight_inst):
+		_cur_chunk_highlight_inst.visible = false
+
+
+func _make_chunk_debug_inst(cx: int, band_idx: int, heights: PackedFloat32Array, sub_y: int = 1) -> MeshInstance3D:
+	var inst := MeshInstance3D.new()
+	inst.mesh = AscentWorldFeatures.build_chunk_debug_lines_mesh(cx, band_idx, heights, sub_y)
+	inst.material_override = chunk_line_mat
+	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	inst.extra_cull_margin = 84.0
+	return inst
+
+
+func _update_cur_chunk_highlight(px: float, py: float) -> void:
+	if not chunk_debug_visible:
+		return
+	var cur: Vector2i = get_chunk_coords_at(px, py)
+	if not _highlight_dirty and cur.x == _last_highlight_cx and cur.y == _last_highlight_band:
+		return
+
+	_last_highlight_cx = cur.x
+	_last_highlight_band = cur.y
+	_highlight_dirty = false
+
+	if _cur_chunk_highlight_inst == null:
+		_cur_chunk_highlight_inst = MeshInstance3D.new()
+		_cur_chunk_highlight_inst.name = "DevChunkHighlight"
+		_cur_chunk_highlight_inst.material_override = chunk_line_mat
+		_cur_chunk_highlight_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_cur_chunk_highlight_inst.extra_cull_margin = 240.0
+		add_child(_cur_chunk_highlight_inst)
+
+	var pts := PackedVector3Array()
+	var cols := PackedColorArray()
+	var hi_col := Color(1.0, 0.78, 0.20, 1.0)
+	var x0: float = float(cur.x) * CHUNK_W
+	var x1: float = x0 + CHUNK_W
+	var y0: float = float(cur.y) * BAND_H
+	var y1: float = y0 + BAND_H
+	var sub_y: int = AscentTerrainGen.get_band_sub_y(cur.y, bounds)
+	var band_rows: int = ROWS_PER_BAND * sub_y
+	var dy_step: float = DY / float(sub_y)
+	var z_lift: float = 0.30
+	var y_lift: float = 0.18
+
+	# All 4 borders around the player's active chunk
+	for c in CHUNK_COLS:
+		var sx0: float = x0 + float(c) * DX
+		var sx1: float = sx0 + DX
+		pts.append(Vector3(sx0, y0 + y_lift, get_surface_z_fast(sx0, y0) + z_lift))
+		pts.append(Vector3(sx1, y0 + y_lift, get_surface_z_fast(sx1, y0) + z_lift))
+		cols.append(hi_col)
+		cols.append(hi_col)
+		pts.append(Vector3(sx0, y1 + y_lift, get_surface_z_fast(sx0, y1) + z_lift))
+		pts.append(Vector3(sx1, y1 + y_lift, get_surface_z_fast(sx1, y1) + z_lift))
+		cols.append(hi_col)
+		cols.append(hi_col)
+
+	for r in band_rows:
+		var sy0: float = y0 + float(r) * dy_step + y_lift
+		var sy1: float = sy0 + dy_step
+		pts.append(Vector3(x0, sy0, get_surface_z_fast(x0, y0 + float(r) * dy_step) + z_lift))
+		pts.append(Vector3(x0, sy1, get_surface_z_fast(x0, y0 + float(r + 1) * dy_step) + z_lift))
+		cols.append(hi_col)
+		cols.append(hi_col)
+		pts.append(Vector3(x1, sy0, get_surface_z_fast(x1, y0 + float(r) * dy_step) + z_lift))
+		pts.append(Vector3(x1, sy1, get_surface_z_fast(x1, y0 + float(r + 1) * dy_step) + z_lift))
+		cols.append(hi_col)
+		cols.append(hi_col)
+
+	# Horizontal contour lines for Stage II / III / IV elevation borders
+	var stage_lines: Array[Array] = [
+		[bounds.II, Color(0.38, 1.0, 0.56, 1.0)],
+		[bounds.III, Color(0.95, 0.42, 0.36, 1.0)],
+		[bounds.IV, Color(0.84, 0.56, 1.0, 1.0)],
+	]
+	for sl in stage_lines:
+		var sy_stage: float = float(sl[0])
+		if absf(sy_stage - py) > settings.render_distance * 0.65:
+			continue
+		var s_col: Color = sl[1]
+		var span_x_min: float = x0 - CHUNK_W * 4.0
+		var span_x_max: float = x1 + CHUNK_W * 4.0
+		var seg_step: float = 10.0
+		var sx_cur: float = span_x_min
+		while sx_cur < span_x_max:
+			var sx_next: float = sx_cur + seg_step
+			pts.append(Vector3(sx_cur, sy_stage + 0.24, get_surface_z_fast(sx_cur, sy_stage) + 0.36))
+			pts.append(Vector3(sx_next, sy_stage + 0.24, get_surface_z_fast(sx_next, sy_stage) + 0.36))
+			cols.append(s_col)
+			cols.append(s_col)
+			sx_cur = sx_next
+
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = pts
+	arrays[Mesh.ARRAY_COLOR] = cols
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	_cur_chunk_highlight_inst.mesh = m
+	_cur_chunk_highlight_inst.visible = true
+
+
 static func compute_base_mountain_z(y: float, overall_steepness: float, b: AscentSettings.StageBounds) -> float:
-	var inv_steep: float = 1.0 / maxf(0.45, overall_steepness)
-	var s1: float = 4.65 * inv_steep
-	var s2: float = 2.35 * inv_steep
-	var s3: float = 1.78 * inv_steep
-	var s4: float = 1.38 * inv_steep
-
-	if y <= 0.0:
-		return -y * 6.0 * inv_steep
-	if y <= b.II:
-		return -y * s1
-	var z2: float = -b.II * s1
-	if y <= b.III:
-		return z2 - (y - b.II) * s2
-	var z3: float = z2 - (b.III - b.II) * s2
-	if y <= b.IV:
-		return z3 - (y - b.III) * s3
-	var z4: float = z3 - (b.IV - b.III) * s3
-	return z4 - (y - b.IV) * s4
-
-
-static func _cell_randf(cx: int, cy: int, salt: int) -> float:
-	var h: int = (cx * 374761393 + cy * 668265263 + salt * 1442695041) & 0x7fffffff
-	h = ((h ^ (h >> 13)) * 1274126177) & 0x7fffffff
-	h = h ^ (h >> 16)
-	return float(h & 0xffffff) / 16777215.0
-
-
-static func compute_cave_spec_for_cell(cell_x: int, cell_y: int, b: AscentSettings.StageBounds) -> Dictionary:
-	if _cell_randf(cell_x, cell_y, 1) > 0.68:
-		return {}
-	var cx: float = (float(cell_x) + lerpf(0.26, 0.74, _cell_randf(cell_x, cell_y, 2))) * CAVE_CELL_W
-	var cy: float = (float(cell_y) + lerpf(0.26, 0.74, _cell_randf(cell_x, cell_y, 3))) * CAVE_CELL_H
-	if cy < b.III - 24.0:
-		return {}
-	var cave_type: int = 0 if _cell_randf(cell_x, cell_y, 4) < 0.52 else 1
-	var rx: float = lerpf(5.8, 8.8, _cell_randf(cell_x, cell_y, 5)) if cave_type == 0 else lerpf(6.4, 9.6, _cell_randf(cell_x, cell_y, 5))
-	var ry: float = lerpf(4.0, 5.8, _cell_randf(cell_x, cell_y, 6)) if cave_type == 0 else lerpf(4.2, 5.6, _cell_randf(cell_x, cell_y, 6))
-	var recess: float = lerpf(6.5, 9.8, _cell_randf(cell_x, cell_y, 7)) if cave_type == 0 else lerpf(2.8, 4.2, _cell_randf(cell_x, cell_y, 7))
-	var hood_protrude: float = lerpf(2.2, 3.8, _cell_randf(cell_x, cell_y, 8)) if cave_type == 0 else lerpf(5.0, 7.6, _cell_randf(cell_x, cell_y, 8))
-	var yaw: float = (_cell_randf(cell_x, cell_y, 9) - 0.5) * 0.50
-	var seed_v: float = float(cell_x * 73 + cell_y * 211) * 0.37 + _cell_randf(cell_x, cell_y, 10) * 19.0
-	return {
-		"cx": cx,
-		"cy": cy,
-		"cave_type": cave_type,
-		"rx": rx,
-		"ry": ry,
-		"recess": recess,
-		"hood_protrude": hood_protrude,
-		"yaw": yaw,
-		"seed_v": seed_v,
-	}
-
-
-static func compute_cave_carve_at(x: float, y: float, b: AscentSettings.StageBounds) -> Vector2:
-	if y < b.III - 30.0:
-		return Vector2.ZERO
-	var cell_x: int = floori(x / CAVE_CELL_W)
-	var cell_y: int = floori(y / CAVE_CELL_H)
-	if _cell_randf(cell_x, cell_y, 1) > 0.68:
-		return Vector2.ZERO
-	var cx: float = (float(cell_x) + lerpf(0.26, 0.74, _cell_randf(cell_x, cell_y, 2))) * CAVE_CELL_W
-	var cy: float = (float(cell_y) + lerpf(0.26, 0.74, _cell_randf(cell_x, cell_y, 3))) * CAVE_CELL_H
-	if cy < b.III - 24.0:
-		return Vector2.ZERO
-	var cave_type: int = 0 if _cell_randf(cell_x, cell_y, 4) < 0.52 else 1
-	var rx: float = lerpf(5.8, 8.8, _cell_randf(cell_x, cell_y, 5)) if cave_type == 0 else lerpf(6.4, 9.6, _cell_randf(cell_x, cell_y, 5))
-	var ry: float = lerpf(4.0, 5.8, _cell_randf(cell_x, cell_y, 6)) if cave_type == 0 else lerpf(4.2, 5.6, _cell_randf(cell_x, cell_y, 6))
-	var dx_c: float = x - cx
-	var dy_c: float = y - cy
-	var carve_rx: float = rx * 1.15
-	if absf(dx_c) >= carve_rx or dy_c <= -3.2 or dy_c >= ry * 1.12:
-		return Vector2.ZERO
-	var recess: float = lerpf(6.5, 9.8, _cell_randf(cell_x, cell_y, 7)) if cave_type == 0 else lerpf(2.8, 4.2, _cell_randf(cell_x, cell_y, 7))
-	var seed_v: float = float(cell_x * 73 + cell_y * 211) * 0.37 + _cell_randf(cell_x, cell_y, 10) * 19.0
-	var mx: float = AscentMath.smoothstep_val(1.0, 0.22, absf(dx_c) / carve_rx)
-	var my: float = AscentMath.smoothstep_val(-3.2, -0.3, dy_c) * AscentMath.smoothstep_val(ry * 1.12, ry * 0.42, dy_c)
-	var carve_w: float = mx * my
-	var rock_jit: float = (AscentMath.fbm3d(x * 0.22 + seed_v, y * 0.22, 3.1, 2) - 0.5) * 1.2
-	return Vector2(carve_w * (recess + rock_jit * 0.55), carve_w)
+	return AscentTerrainGen.compute_base_mountain_z(y, overall_steepness, b)
 
 
 static func compute_mountain_z(
@@ -291,181 +469,15 @@ static func compute_mountain_z(
 	cliff_relief: float,
 	b: AscentSettings.StageBounds
 ) -> float:
-	var base_z: float = compute_base_mountain_z(y, overall_steepness, b)
-	var wz: float = base_z * 0.30
-
-	var t2: float = AscentMath.smoothstep_val(b.II - 10.0, b.II + 28.0, y)
-	var t3: float = AscentMath.smoothstep_val(b.III - 16.0, b.III + 38.0, y)
-	var t4: float = AscentMath.smoothstep_val(b.IV - 20.0, b.IV + 50.0, y)
-
-	var spawn_calm: float = AscentMath.smoothstep_val(14.0, 34.0, hypotf(x, y - 4.0))
-
-	var warp_macro_x: float = (AscentMath.fbm3d(x * 0.0036 + 3.1, y * 0.0036 + 7.4, wz * 0.0028 + 1.2, 2) - 0.5) * 52.0
-	var warp_macro_y: float = (AscentMath.fbm3d(x * 0.0036 - 4.8, y * 0.0036 + 2.1, wz * 0.0028 + 5.7, 2) - 0.5) * 40.0
-	var warp_fine_x: float = (AscentMath.fbm3d(x * 0.012 + 9.2, y * 0.012 - 3.4, wz * 0.008 + 2.1, 2) - 0.5) * 14.0
-	var warp_fine_y: float = (AscentMath.fbm3d(x * 0.012 - 6.7, y * 0.012 + 8.3, wz * 0.008 - 4.4, 2) - 0.5) * 12.0
-
-	var px: float = x + warp_macro_x + warp_fine_x
-	var py: float = y + warp_macro_y + warp_fine_y
-
-	var macro: float = (AscentMath.fbm3d(x * 0.0034 + 5.1, y * 0.0036, wz * 0.0034 - 2.3, 3) - 0.5) * (68.0 + t2 * 36.0 + t3 * 22.0 + t4 * 16.0)
-
-	var zone_broad: float = AscentMath.fbm3d(px * 0.0052 + 11.4, py * 0.0058 - 5.2, wz * 0.0032 + 3.1, 3)
-	var zone_medium: float = AscentMath.fbm3d(px * 0.0135 - 7.3, py * 0.0145 + 4.9, wz * 0.0065 - 1.8, 2)
-	var zone_mix: float = zone_broad * 0.58 + zone_medium * 0.42
-
-	var pass_noise: float = AscentMath.fbm3d((x + warp_macro_x) * 0.0050 + 17.3, (y + warp_macro_y) * 0.0042 - 9.1, 2.4, 2)
-	var pass_half: float = 0.044 * pass_width
-	var in_pass: float = 1.0 - AscentMath.smoothstep_val(pass_half * 0.35, pass_half * 1.45, absf(pass_noise - 0.5))
-
-	var raw_coverage: float = clampf((0.20 + 0.32 * t2 + 0.18 * t3 + 0.14 * t4) * cliff_coverage, 0.08, 0.94)
-	var cliff_thresh: float = 0.67 - raw_coverage * 0.36
-	var cliff_mask: float = AscentMath.smoothstep_val(cliff_thresh - 0.105, cliff_thresh + 0.115, zone_mix) * (1.0 - in_pass * 0.90) * spawn_calm
-
-	var height_var: float = AscentMath.smoothstep_val(0.20, 0.80, AscentMath.fbm3d(px * 0.0054 - 8.2, py * 0.0054 + 6.7, 4.5, 2))
-	var patch_intensity: float = 0.45 + height_var * 1.25
-
-	var style_var: float = AscentMath.fbm3d(px * 0.0055 + 19.1, py * 0.0055 - 12.4, 7.2, 2)
-	var skew_dir: float = (AscentMath.fbm3d(px * 0.0042 - 3.9, py * 0.0042 + 14.2, 2.8, 2) - 0.5) * 2.0
-
-	var ridge_primary: float = minf(0.84, AscentMath.ridged_fbm3d(px * 0.0102 - 3.7, py * 0.0122, wz * 0.0085 + 8.4, 3))
-	var boulder_mass: float = AscentMath.smoothstep_val(0.26, 0.74, AscentMath.fbm3d(px * 0.025 + 3.2, py * 0.026 - 5.1, wz * 0.020, 2))
-	var boulder_facet: float = AscentMath.fbm3d(px * 0.044 - 1.7, py * 0.044 + 6.4, wz * 0.036, 2)
-	var ridge_diagonal: float = minf(
-		0.82,
-		AscentMath.ridged_fbm3d(
-			(px + py * skew_dir * 0.55) * 0.014 + 2.4,
-			(py - px * skew_dir * 0.45) * 0.016 - 6.1,
-			wz * 0.012 + 3.9,
-			2
-		)
-	)
-
-	var pass_damp: float = 1.0 - in_pass * 0.65
-	var spurs: float = ridge_primary * (17.0 + t2 * 18.0 + t3 * 13.0 + t4 * 10.0) * (0.62 + cliff_mask * 0.78) * pass_damp
-
-	var crag_tier: float = AscentMath.smoothstep_val(0.28, 0.76, zone_medium) * 0.70 + boulder_mass * 0.72
-	var rib_profile: float = 0.35 + ridge_primary * 0.72 + ridge_diagonal * 0.55
-	var boulder_profile: float = 0.38 + boulder_mass * 0.85 + (boulder_facet - 0.5) * 0.60
-
-	var w_tier: float = AscentMath.smoothstep_val(0.55, 0.25, style_var)
-	var w_boulder: float = AscentMath.smoothstep_val(0.45, 0.75, style_var)
-	var w_rib: float = maxf(0.0, 1.0 - w_tier - w_boulder)
-	var patch_profile: float = crag_tier * w_tier + rib_profile * w_rib + boulder_profile * w_boulder
-
-	var stage_relief: float = (0.52 + 0.52 * t2 + 0.34 * t3 + 0.26 * t4) * cliff_relief
-	var raw_bastion: float = cliff_mask * stage_relief * patch_intensity * 18.5 * patch_profile
-	var bastion_z: float = 32.0 * tanh(raw_bastion / 32.0)
-
-	var pass_carve: float = in_pass * (5.0 + t2 * 4.5 + t3 * 3.5) * spawn_calm
-
-	var boulder_surface: float = (boulder_facet - 0.5) * 6.4 + (boulder_mass - 0.5) * 4.2
-	var fine: float = ((AscentMath.fbm3d(x * 0.032 + 2.2, y * 0.032, wz * 0.032 + 6.1, 2) - 0.5) * 3.0 + boulder_surface * cliff_mask) * (0.55 + 0.55 * cliff_mask)
-	var cave_carve: float = compute_cave_carve_at(x, y, b).x
-
-	return base_z + macro + spurs + bastion_z - pass_carve + fine - cave_carve
+	return AscentTerrainGen.compute_mountain_z(x, y, overall_steepness, cliff_coverage, pass_width, cliff_relief, b)
 
 
 static func compute_ice_factor(x: float, y: float, overall_steepness: float, b: AscentSettings.StageBounds) -> float:
-	if y < b.III + 4.0:
-		return 0.0
-	var wz: float = compute_base_mountain_z(y, overall_steepness, b) * 0.35
-	var ice_noise: float = AscentMath.fbm3d(x * 0.015 + 14.2, y * 0.015, wz * 0.015 - 7.1, 2)
-	var thresh: float = 0.58 if y < b.IV else 0.52
-	return AscentMath.smoothstep_val(thresh - 0.04, thresh + 0.05, ice_noise) * AscentMath.smoothstep_val(b.III + 4.0, b.III + 38.0, y)
-
-
-static func compute_vertex_color(
-	x: float,
-	y: float,
-	z: float,
-	z_below: float,
-	overall_steepness: float,
-	b: AscentSettings.StageBounds
-) -> Color:
-	var wz: float = compute_base_mountain_z(y, overall_steepness, b) * 0.35
-	var patch: float = AscentMath.fbm3d(x * 0.025, y * 0.025, wz * 0.025, 2)
-	var clump: float = AscentMath.fbm3d(x * 0.032 - 6.3, y * 0.032 + 1.9, wz * 0.022, 2)
-	var grain: float = AscentMath.fbm3d(x * 0.090 + 2.7, y * 0.090 - 4.1, wz * 0.06, 2)
-	var strata: float = AscentMath.fbm3d(x * 0.008 - 2.1, y * 0.045 + 3.7, wz * 0.008, 2)
-	var dz: float = z_below - z
-	var flat_factor: float = clampf(dz / (DY * 1.65), 0.0, 1.0)
-
-	var rock_grain: float = (grain - 0.5) * 0.032 + (clump - 0.5) * 0.024
-	var steep_dark: float = 0.042 + strata * 0.032 + patch * 0.024 + rock_grain
-	var scree_light: float = 0.092 + patch * 0.046 + strata * 0.018 + rock_grain
-	var rock_r: float = maxf(0.025, steep_dark + (scree_light - steep_dark) * flat_factor)
-	var rock_g: float = rock_r * 1.01 + 0.003
-	var rock_b: float = rock_r * 1.06 + 0.006
-
-	var macro_meander: float = (AscentMath.fbm3d(x * 0.0055 + 3.1, y * 0.0065 - 1.7, 1.4, 3) - 0.5) * 145.0
-	var soil_y: float = y + macro_meander + (clump - 0.5) * 28.0 + (grain - 0.5) * 12.0
-
-	var grass_zone: float = 1.0 - AscentMath.smoothstep_val(b.II - 32.0, b.II + 20.0, soil_y)
-	var meadow_score: float = grass_zone * 0.72 + clump * 0.20 + grain * 0.14 + (flat_factor - 0.45) * 0.24
-	var grass_weight: float = AscentMath.smoothstep_val(0.26, 0.76, meadow_score) * AscentMath.smoothstep_val(0.30, 0.68, flat_factor)
-
-	var dirt_allowed: float = AscentMath.smoothstep_val(b.II - 38.0, b.II - 18.0, y)
-	var dirt_band_in: float = AscentMath.smoothstep_val(b.II - 36.0, b.II - 2.0, soil_y)
-	var dirt_band_out: float = 1.0 - AscentMath.smoothstep_val(b.II + 10.0, b.II + 58.0, soil_y)
-	var soil_score: float = dirt_band_in * dirt_band_out * 0.72 + clump * 0.22 + grain * 0.14 + (1.0 - grass_weight) * 0.12
-	var dirt_weight: float = AscentMath.smoothstep_val(0.30, 0.78, soil_score) * dirt_allowed * AscentMath.smoothstep_val(0.22, 0.66, flat_factor) * (1.0 - grass_weight * 0.86)
-
-	var grass_r: float = 0.068 + patch * 0.032 + (grain - 0.5) * 0.016
-	var grass_g: float = 0.245 + patch * 0.085 + (grain - 0.5) * 0.030
-	var grass_b: float = 0.068 + patch * 0.028
-
-	var dirt_r: float = 0.155 + patch * 0.052 + (grain - 0.5) * 0.024
-	var dirt_g: float = 0.088 + patch * 0.032 + (grain - 0.5) * 0.014
-	var dirt_b: float = 0.040 + patch * 0.016
-
-	var cr: float = rock_r + (dirt_r - rock_r) * dirt_weight
-	var cg: float = rock_g + (dirt_g - rock_g) * dirt_weight
-	var cb: float = rock_b + (dirt_b - rock_b) * dirt_weight
-
-	cr = cr + (grass_r - cr) * grass_weight
-	cg = cg + (grass_g - cg) * grass_weight
-	cb = cb + (grass_b - cb) * grass_weight
-
-	var snow_warp_large: float = (AscentMath.fbm3d(x * 0.0046 + 4.2, y * 0.0052 - 8.1, 2.3, 3) - 0.5) * 195.0
-	var snow_warp_med: float = (AscentMath.fbm3d(x * 0.016 - 3.1, y * 0.016 + 5.7, 6.1, 2) - 0.5) * 76.0
-	var snow_drift_patch: float = AscentMath.smoothstep_val(0.35, 0.65, AscentMath.fbm3d(x * 0.011 + 7.1, y * 0.011 + 1.9, 3.3, 2))
-	var snow_y: float = y + snow_warp_large + snow_warp_med + (flat_factor - 0.5) * 16.0
-	var snow_allowed: float = AscentMath.smoothstep_val(b.III - 34.0, b.III - 4.0, y)
-	var snow_blend_start: float = b.III - 44.0
-	var snow_blend_end: float = b.III + 105.0
-
-	var fr: float = cr
-	var fg: float = cg
-	var fb: float = cb
-
-	if snow_y > snow_blend_start and snow_allowed > 0.001:
-		var alt_snow: float = AscentMath.smoothstep_val(snow_blend_start, snow_blend_end, snow_y) * snow_allowed
-		var snow_slope_hold: float = AscentMath.smoothstep_val(0.24, 0.78, flat_factor)
-		var drift_mod: float = 0.45 + 0.55 * snow_drift_patch
-		var snow_mix: float = clampf(alt_snow * drift_mod * (0.04 + snow_slope_hold * 0.94) * (0.76 + patch * 0.40), 0.0, 1.0)
-		fr = cr + (0.88 - cr) * snow_mix
-		fg = cg + (0.92 - cg) * snow_mix
-		fb = cb + (0.97 - cb) * snow_mix
-
-	var cave_interior: float = AscentMath.smoothstep_val(0.18, 0.65, compute_cave_carve_at(x, y, b).y)
-	var ice: float = compute_ice_factor(x, y, overall_steepness, b) * maxf(0.0, 1.0 - flat_factor * 1.15) * (1.0 - cave_interior)
-	if ice > 0.01:
-		fr = fr + (0.24 + patch * 0.08 - fr) * ice
-		fg = fg + (0.52 + patch * 0.10 - fg) * ice
-		fb = fb + (0.80 + patch * 0.08 - fb) * ice
-
-	if cave_interior > 0.01:
-		var cave_granite: float = 0.042 + grain * 0.018
-		fr = lerpf(fr, cave_granite, cave_interior)
-		fg = lerpf(fg, cave_granite * 1.06, cave_interior)
-		fb = lerpf(fb, cave_granite * 1.20, cave_interior)
-
-	return Color(fr, fg, fb, 1.0)
+	return AscentTerrainGen.compute_ice_factor(x, y, overall_steepness, b)
 
 
 func get_mountain_z_at(x: float, y: float) -> float:
-	return compute_mountain_z(
+	return AscentTerrainGen.compute_mountain_z(
 		x,
 		y,
 		settings.overall_steepness,
@@ -477,48 +489,268 @@ func get_mountain_z_at(x: float, y: float) -> float:
 
 
 func get_ice_factor_at(x: float, y: float) -> float:
-	return compute_ice_factor(x, y, settings.overall_steepness, bounds)
+	return AscentTerrainGen.compute_ice_factor(x, y, settings.overall_steepness, bounds)
 
 
-# O(1) cached grid vertex lookup for frame-rate-independent collision & physics
-func get_grid_z(col_idx: int, row_idx: int) -> float:
-	var cx: int = floori(float(col_idx) / float(CHUNK_COLS))
-	var bi: int = floori(float(row_idx) / float(ROWS_PER_BAND))
-	var key := Vector2i(cx, bi)
-	if active_chunks.has(key):
-		var lc: int = col_idx - cx * CHUNK_COLS
-		var lr: int = row_idx - bi * ROWS_PER_BAND
-		var ch: ChunkData = active_chunks[key]
-		return ch.heights[lr * (CHUNK_COLS + 1) + lc]
+func get_surface_material_at(x: float, y: float) -> String:
+	if y >= bounds.III + 4.0 and get_ice_factor_at(x, y) > 0.42:
+		return "ice"
+	if y >= bounds.III - 18.0:
+		var snow_warp: float = (AscentMath.fbm3d(x * 0.0046 + 4.2, y * 0.0052 - 8.1, 2.3, 2) - 0.5) * 145.0
+		if y + snow_warp > bounds.III - 24.0:
+			return "snow"
+	if y < bounds.II + 14.0:
+		if AscentTerrainGen.get_trail_info_at(x, y, bounds).y > 0.35:
+			return "dirt"
+		var z_surf_m: float = get_surface_z_fast(x, y)
+		if y < bounds.II + 4.0 and AscentMath.fbm3d(x * 0.018 - 11.4, z_surf_m * 0.014 + 8.9, 6.3, 3) > 0.53:
+			return "dirt"
+		var soil_warp: float = (AscentMath.fbm3d(x * 0.0055 + 3.1, y * 0.0065 - 1.7, 1.4, 2) - 0.5) * 110.0
+		if y + soil_warp < bounds.II + 12.0:
+			return "grass" if y < bounds.II - 10.0 else "dirt"
+	return "rock"
 
-	var grid_key := Vector2i(col_idx, row_idx)
+
+func get_water_depth_at(px: float, py: float, pz: float) -> float:
+	if py < -26.0 or py > bounds.II + 16.0:
+		return 0.0
+	var r_info: Vector4 = AscentTerrainGen.get_river_info_at(px, py, bounds)
+	if r_info.y <= 0.22:
+		return 0.0
+	var z_bed: float = get_surface_z_fast(px, py)
+	var z_water: float = AscentTerrainGen.get_water_surface_z_at(px, py, settings.overall_steepness, bounds)
+	if pz > z_water + 0.45 or z_water <= z_bed:
+		return 0.0
+	return clampf((z_water - z_bed) * 0.085, 0.06, 0.72)
+
+
+func get_water_proximity_at(px: float, py: float) -> float:
+	if py < -32.0 or py > bounds.II + 18.0:
+		return 0.0
+	var r_info: Vector4 = AscentTerrainGen.get_river_info_at(px, py, bounds)
+	var dist_x: float = absf(px - r_info.x)
+	var alt_w: float = (1.0 - AscentMath.smoothstep_val(bounds.II + 2.0, bounds.II + 16.0, py)) * AscentMath.smoothstep_val(-30.0, -6.0, py)
+	var prox: float = maxf(r_info.y, maxf(r_info.z * 0.75, 1.0 - AscentMath.smoothstep_val(4.0, 32.0, dist_x)))
+	return clampf(prox * alt_w, 0.0, 1.0)
+
+
+func _get_fallback_z(col_idx: int, band_idx: int, local_r: int) -> float:
+	var grid_key := Vector3i(col_idx, band_idx, local_r)
 	if _fallback_z_cache.has(grid_key):
 		return float(_fallback_z_cache[grid_key])
-
-	var val: float = get_mountain_z_at(float(col_idx) * DX, float(row_idx) * DY)
+	var sub_y: int = AscentTerrainGen.get_band_sub_y(band_idx, bounds)
+	var dy_step: float = DY / float(sub_y)
+	var wy: float = float(band_idx) * BAND_H + float(local_r) * dy_step
+	var val: float = get_mountain_z_at(float(col_idx) * DX, wy)
 	if _fallback_z_cache.size() > 2048:
 		_fallback_z_cache.clear()
 	_fallback_z_cache[grid_key] = val
 	return val
 
 
-func _sample_local_6x6(base_c: int, base_r: int) -> PackedFloat32Array:
+# O(1) cached grid vertex lookup supporting sub_y bands seamlessly
+func _get_band_grid_z(col_idx: int, band_idx: int, local_r: int) -> float:
+	var cx: int = floori(float(col_idx) / float(CHUNK_COLS))
+	var key := Vector2i(cx, band_idx)
+	if active_chunks.has(key):
+		var lc: int = col_idx - cx * CHUNK_COLS
+		var ch: ChunkData = active_chunks[key]
+		var max_r: int = ROWS_PER_BAND * ch.sub_y
+		var lr: int = clampi(local_r, 0, max_r)
+		return ch.heights[lr * (CHUNK_COLS + 1) + lc]
+	return _get_fallback_z(col_idx, band_idx, local_r)
+
+
+# Fast O(1) bilinear terrain surface lookup (single Dictionary lookup when chunk loaded)
+func get_surface_z_fast(x: float, y: float) -> float:
+	var cx: int = floori(x / CHUNK_W)
+	var band_idx: int = floori(y / BAND_H)
+	var sub_y: int = AscentTerrainGen.get_band_sub_y(band_idx, bounds)
+	var band_rows: int = ROWS_PER_BAND * sub_y
+	var dy_step: float = DY / float(sub_y)
+	var fx: float = (x - float(cx) * CHUNK_W) / DX
+	var fy: float = (y - float(band_idx) * BAND_H) / dy_step
+	var c0: int = clampi(int(floorf(fx)), 0, CHUNK_COLS - 1)
+	var r0: int = clampi(int(floorf(fy)), 0, band_rows - 1)
+	var tx: float = clampf(fx - float(c0), 0.0, 1.0)
+	var ty: float = clampf(fy - float(r0), 0.0, 1.0)
+
+	var key := Vector2i(cx, band_idx)
+	if active_chunks.has(key):
+		var ch: ChunkData = active_chunks[key]
+		var stride: int = CHUNK_COLS + 1
+		var i00: int = r0 * stride + c0
+		var z00: float = ch.heights[i00]
+		var z10: float = ch.heights[i00 + 1]
+		var z01: float = ch.heights[i00 + stride]
+		var z11: float = ch.heights[i00 + stride + 1]
+		return lerpf(lerpf(z00, z10, tx), lerpf(z01, z11, tx), ty)
+
+	var g_c0: int = cx * CHUNK_COLS + c0
+	var z00_f: float = _get_fallback_z(g_c0, band_idx, r0)
+	var z10_f: float = _get_fallback_z(g_c0 + 1, band_idx, r0)
+	var z01_f: float = _get_fallback_z(g_c0, band_idx, r0 + 1)
+	var z11_f: float = _get_fallback_z(g_c0 + 1, band_idx, r0 + 1)
+	return lerpf(lerpf(z00_f, z10_f, tx), lerpf(z01_f, z11_f, tx), ty)
+
+
+func _sample_local_patch_grid(px: float, py: float, dc_min: int, dc_max: int, dr_min: int, dr_max: int) -> Dictionary:
+	var base_c: int = int(floorf(px / DX))
+	var cur_band: int = floori(py / BAND_H)
+	var cur_sub: int = AscentTerrainGen.get_band_sub_y(cur_band, bounds)
+	var cur_dy: float = DY / float(cur_sub)
+	var cur_rows: int = ROWS_PER_BAND * cur_sub
+	var cur_r: int = clampi(int(floorf((py - float(cur_band) * BAND_H) / cur_dy)), 0, cur_rows - 1)
+
+	var num_c_pts: int = (dc_max - dc_min) + 2
+	var num_r_pts: int = (dr_max - dr_min) + 2
+	var r_bands := PackedInt32Array()
+	var r_locals := PackedInt32Array()
+	var r_ys := PackedFloat32Array()
+	r_bands.resize(num_r_pts)
+	r_locals.resize(num_r_pts)
+	r_ys.resize(num_r_pts)
+
+	var center_slot: int = -dr_min
+	r_bands[center_slot] = cur_band
+	r_locals[center_slot] = cur_r
+	r_ys[center_slot] = float(cur_band) * BAND_H + float(cur_r) * cur_dy
+
+	var b_up: int = cur_band
+	var r_up: int = cur_r
+	var rows_up: int = cur_rows
+	for s_up in range(center_slot + 1, num_r_pts):
+		r_up += 1
+		if r_up >= rows_up:
+			b_up += 1
+			r_up = 0
+			rows_up = ROWS_PER_BAND * AscentTerrainGen.get_band_sub_y(b_up, bounds)
+		var sub_u: int = int(float(rows_up) / float(ROWS_PER_BAND))
+		r_bands[s_up] = b_up
+		r_locals[s_up] = r_up
+		r_ys[s_up] = float(b_up) * BAND_H + float(r_up) * (DY / float(sub_u))
+
+	var b_dn: int = cur_band
+	var r_dn: int = cur_r
+	var rows_dn: int = cur_rows
+	for s_dn in range(center_slot - 1, -1, -1):
+		r_dn -= 1
+		if r_dn < 0:
+			b_dn -= 1
+			rows_dn = ROWS_PER_BAND * AscentTerrainGen.get_band_sub_y(b_dn, bounds)
+			r_dn = rows_dn - 1
+		var sub_d: int = int(float(rows_dn) / float(ROWS_PER_BAND))
+		r_bands[s_dn] = b_dn
+		r_locals[s_dn] = r_dn
+		r_ys[s_dn] = float(b_dn) * BAND_H + float(r_dn) * (DY / float(sub_d))
+
+	var c_xs := PackedFloat32Array()
+	c_xs.resize(num_c_pts)
+	for ci in num_c_pts:
+		c_xs[ci] = float(base_c + dc_min + ci) * DX
+
 	var zs := PackedFloat32Array()
-	zs.resize(36)
-	var idx: int = 0
-	for dr in range(-2, 4):
-		var r: int = base_r + dr
-		for dc in range(-2, 4):
-			zs[idx] = get_grid_z(base_c + dc, r)
-			idx += 1
-	return zs
+	zs.resize(num_r_pts * num_c_pts)
+	for ri in num_r_pts:
+		var bi: int = r_bands[ri]
+		var lr: int = r_locals[ri]
+		var r_off: int = ri * num_c_pts
+		for ci in num_c_pts:
+			zs[r_off + ci] = _get_band_grid_z(base_c + dc_min + ci, bi, lr)
+
+	return {
+		"c_pts": num_c_pts,
+		"r_pts": num_r_pts,
+		"xs": c_xs,
+		"ys": r_ys,
+		"zs": zs,
+	}
 
 
 func update_settings(next: AscentSettings, rebuild: bool, px: float, py: float) -> void:
 	settings = next.clone()
 	bounds = settings.get_stage_bounds()
+	if terrain_mat != null:
+		terrain_mat.set_shader_parameter("u_terrain_tex_enabled", 1.0 if settings.terrain_texture_enabled else 0.0)
+	_highlight_dirty = true
+	_last_stream_dist = -1.0
 	if rebuild:
 		rebuild_all_chunks(px, py)
+
+
+func _ensure_distant_lod_node() -> void:
+	if _distant_lod_inst == null:
+		_distant_lod_inst = MeshInstance3D.new()
+		_distant_lod_inst.name = "DistantMountainLOD"
+		_distant_lod_inst.material_override = distant_mountain_mat
+		_distant_lod_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_distant_lod_inst.extra_cull_margin = 4500.0
+		add_child(_distant_lod_inst)
+
+
+func _rebuild_distant_mountain_lod(center_x: float) -> void:
+	_lod_center_x = snappedf(center_x, 200.0)
+	_ensure_distant_lod_node()
+	_distant_lod_inst.mesh = AscentTerrainGen.build_distant_mountain_lod_mesh(
+		_lod_center_x,
+		settings.overall_steepness,
+		settings.cliff_coverage,
+		settings.pass_width,
+		settings.cliff_relief,
+		bounds
+	)
+	distant_mountain_mat.set_shader_parameter("u_lod_center", Vector3(_lod_center_x, 0.0, 0.0))
+
+
+func _enqueue_distant_lod_async(center_x: float) -> void:
+	var target_cx: float = snappedf(center_x, 200.0)
+	_lod_mutex.lock()
+	if _lod_in_flight or _shutting_down:
+		_lod_mutex.unlock()
+		return
+	_lod_in_flight = true
+	var gen_id: int = _generation_id
+	_lod_mutex.unlock()
+
+	var steep: float = settings.overall_steepness
+	var cov: float = settings.cliff_coverage
+	var pw: float = settings.pass_width
+	var rel: float = settings.cliff_relief
+	var b_snap := AscentSettings.StageBounds.new(bounds.II, bounds.III, bounds.IV)
+
+	_lod_task_id = WorkerThreadPool.add_task(func() -> void:
+		var raw: Dictionary = AscentTerrainGen.build_distant_mountain_lod_arrays(target_cx, steep, cov, pw, rel, b_snap)
+		_lod_mutex.lock()
+		_lod_in_flight = false
+		if not _shutting_down and gen_id == _generation_id:
+			_lod_pending_arrays = raw
+			_lod_pending_center_x = target_cx
+		_lod_mutex.unlock()
+	)
+
+
+func _apply_pending_distant_lod() -> void:
+	var raw: Dictionary = {}
+	var next_cx: float = 0.0
+	_lod_mutex.lock()
+	if not _lod_pending_arrays.is_empty():
+		raw = _lod_pending_arrays
+		next_cx = _lod_pending_center_x
+		_lod_pending_arrays = {}
+	_lod_mutex.unlock()
+
+	if raw.is_empty():
+		return
+	_ensure_distant_lod_node()
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = raw["verts"]
+	arrays[Mesh.ARRAY_NORMAL] = raw["normals"]
+	var lod_mesh := ArrayMesh.new()
+	lod_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_distant_lod_inst.mesh = lod_mesh
+	_lod_center_x = next_cx
+	distant_mountain_mat.set_shader_parameter("u_lod_center", Vector3(_lod_center_x, 0.0, 0.0))
 
 
 func rebuild_all_chunks(px: float, py: float) -> void:
@@ -528,11 +760,25 @@ func rebuild_all_chunks(px: float, py: float) -> void:
 	_pending_payloads.clear()
 	_queue_mutex.unlock()
 
+	_lod_mutex.lock()
+	_lod_in_flight = false
+	_lod_pending_arrays = {}
+	_lod_mutex.unlock()
+
 	_fallback_z_cache.clear()
+	_cached_wanted.clear()
+	_ordered_wanted.clear()
+	_last_stream_dist = -1.0
+	_highlight_dirty = true
+	for fn in _free_queue:
+		if is_instance_valid(fn):
+			fn.queue_free()
+	_free_queue.clear()
 	for key in active_chunks.keys():
 		var data: ChunkData = active_chunks[key]
 		data.group.queue_free()
 	active_chunks.clear()
+	_rebuild_distant_mountain_lod(px)
 	update_streaming_chunks(px, py, true, 16)
 
 
@@ -546,262 +792,55 @@ static func _build_chunk_payload(
 	cliff_rel: float,
 	b: AscentSettings.StageBounds
 ) -> Dictionary:
-	var x_start: float = float(chunk_x) * CHUNK_W
-	var y_start: float = float(band_idx) * BAND_H
-	var key := Vector2i(chunk_x, band_idx)
+	var mesh_data: Dictionary = AscentTerrainGen.build_terrain_mesh_arrays(
+		chunk_x, band_idx, steepness, cliff_cov, pass_w, cliff_rel, b
+	)
+	var feat_data: Dictionary = AscentWorldFeatures.populate_chunk_features(
+		chunk_x,
+		band_idx,
+		steepness,
+		cliff_cov,
+		pass_w,
+		cliff_rel,
+		b,
+		mesh_data["heights"],
+		int(mesh_data.get("sub_y", 1))
+	)
+	mesh_data["key"] = Vector2i(chunk_x, band_idx)
+	mesh_data["gen_id"] = gen_id
+	for k in feat_data.keys():
+		mesh_data[k] = feat_data[k]
+	# Split dense Stage I props into spatial tiles on the worker thread (cheap culling on the main thread)
+	var tree_tiles: Array = []
+	for lst in feat_data["tree_xforms"]:
+		tree_tiles.append(_tile_xforms(lst, PROP_TILE_Z))
+	mesh_data["tree_tiles"] = tree_tiles
+	mesh_data["grass_tiles"] = _tile_xforms(feat_data["grass_xforms"], PROP_TILE_Z)
+	mesh_data["shrub_tiles"] = _tile_xforms(feat_data["shrub_xforms"], PROP_TILE_Z)
+	var boulder_tiles: Array = []
+	for lst in feat_data["boulder_xforms"]:
+		boulder_tiles.append(_tile_xforms(lst, PROP_TILE_Z * 2.0))
+	mesh_data["boulder_tiles"] = boulder_tiles
+	return mesh_data
 
-	var row_stride: int = CHUNK_COLS + 1
-	var ext_rows: int = ROWS_PER_BAND + 2
-	var ext_z := PackedFloat32Array()
-	ext_z.resize(ext_rows * row_stride)
 
-	for er in ext_rows:
-		var wy: float = y_start + float(er - 1) * DY
-		var base_er: int = er * row_stride
-		for c in row_stride:
-			var wx: float = x_start + float(c) * DX
-			ext_z[base_er + c] = compute_mountain_z(wx, wy, steepness, cliff_cov, pass_w, cliff_rel, b)
+static func _tile_xforms(xforms: Array, tile_d: float) -> Dictionary:
+	var out: Dictionary = {}
+	for t in xforms:
+		var xf: Transform3D = t
+		var k: int = int(floorf(xf.origin.z / tile_d))
+		if not out.has(k):
+			out[k] = []
+		out[k].append(xf)
+	return out
 
-	var heights := PackedFloat32Array()
-	heights.resize((ROWS_PER_BAND + 1) * row_stride)
-	var grid_p := PackedVector3Array()
-	grid_p.resize((ROWS_PER_BAND + 1) * row_stride)
-	var grid_c := PackedColorArray()
-	grid_c.resize((ROWS_PER_BAND + 1) * row_stride)
 
-	for r in ROWS_PER_BAND + 1:
-		var wy: float = y_start + float(r) * DY
-		var row_base: int = r * row_stride
-		var cur_er_base: int = (r + 1) * row_stride
-		var prev_er_base: int = r * row_stride
-		for c in row_stride:
-			var wx: float = x_start + float(c) * DX
-			var wz: float = ext_z[cur_er_base + c]
-			var z_below: float = ext_z[prev_er_base + c]
-			var g_idx: int = row_base + c
-			heights[g_idx] = wz
-			grid_p[g_idx] = Vector3(wx, wy, wz)
-			grid_c[g_idx] = compute_vertex_color(wx, wy, wz, z_below, steepness, b)
-
-	var vert_count: int = ROWS_PER_BAND * CHUNK_COLS * 6
-	var verts := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	verts.resize(vert_count)
-	normals.resize(vert_count)
-	colors.resize(vert_count)
-
-	var idx: int = 0
-	for r in ROWS_PER_BAND:
-		var r0_base: int = r * row_stride
-		var r1_base: int = (r + 1) * row_stride
-		for c in CHUNK_COLS:
-			var p00: Vector3 = grid_p[r0_base + c]
-			var p10: Vector3 = grid_p[r0_base + c + 1]
-			var p01: Vector3 = grid_p[r1_base + c]
-			var p11: Vector3 = grid_p[r1_base + c + 1]
-			var c00: Color = grid_c[r0_base + c]
-			var c10: Color = grid_c[r0_base + c + 1]
-			var c01: Color = grid_c[r1_base + c]
-			var c11: Color = grid_c[r1_base + c + 1]
-
-			var n1: Vector3 = (p10 - p00).cross(p01 - p00).normalized()
-			verts[idx] = p00
-			normals[idx] = n1
-			colors[idx] = c00
-			idx += 1
-			verts[idx] = p01
-			normals[idx] = n1
-			colors[idx] = c01
-			idx += 1
-			verts[idx] = p10
-			normals[idx] = n1
-			colors[idx] = c10
-			idx += 1
-
-			var n2: Vector3 = (p11 - p10).cross(p01 - p10).normalized()
-			verts[idx] = p10
-			normals[idx] = n2
-			colors[idx] = c10
-			idx += 1
-			verts[idx] = p01
-			normals[idx] = n2
-			colors[idx] = c01
-			idx += 1
-			verts[idx] = p11
-			normals[idx] = n2
-			colors[idx] = c11
-			idx += 1
-
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(Vector2i(chunk_x * 31337 + 13, band_idx * 7919 + 7))
-	var spawn_z: float = compute_mountain_z(0.0, 4.0, steepness, cliff_cov, pass_w, cliff_rel, b)
-
-	var obstacles: Array[ObstacleData] = []
-	var shelters: Array[ShelterData] = []
-	var tree_xforms: Array[Transform3D] = []
-	var boulders: Array[Dictionary] = []
-	var caves: Array[Dictionary] = []
-	var flags: Array[Dictionary] = []
-	var ruins: Array[Dictionary] = []
-
-	# Multi-tiered Alpine Pine Trees batched via MultiMesh transforms
-	if y_start >= -80.0 and y_start < b.II + 28.0:
-		for _i in 16:
-			var tx: float = x_start + rng.randf() * CHUNK_W
-			var ty: float = y_start + rng.randf() * BAND_H
-			var tree_warp: float = (AscentMath.fbm3d(tx * 0.0058 + 3.1, ty * 0.0068 - 1.7, 1.4, 3) - 0.5) * 115.0
-			var tree_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 24.0, b.II + 8.0, ty + tree_warp)
-			if rng.randf() > tree_prob:
-				continue
-			var z_cur: float = compute_mountain_z(tx, ty, steepness, cliff_cov, pass_w, cliff_rel, b)
-			var z_next: float = compute_mountain_z(tx, ty + 2.0, steepness, cliff_cov, pass_w, cliff_rel, b)
-			if z_cur - z_next < 2.1:
-				continue
-			if hypotf(tx, z_cur - spawn_z) < 18.0:
-				continue
-
-			var sc: float = (0.95 + rng.randf() * 1.15) * (0.68 + 0.32 * tree_prob)
-			var rot_y: float = rng.randf() * TAU
-			var tree_basis := Basis(Vector3.UP, rot_y).scaled(Vector3(sc, sc * (0.92 + rng.randf() * 0.16), sc))
-			tree_xforms.append(Transform3D(tree_basis, Vector3(tx, ty - 0.15 * sc, z_cur)))
-			obstacles.append(ObstacleData.new(tx, ty, z_cur, 0.45 * sc, ty + 6.2 * sc))
-
-	# Large faceted granite boulders (embedded firmly into slope)
-	if y_start >= -40.0 and rng.randf() < 0.32:
-		var bx: float = x_start + rng.randf() * CHUNK_W
-		var by: float = y_start + rng.randf() * BAND_H
-		var z_cur: float = compute_mountain_z(bx, by, steepness, cliff_cov, pass_w, cliff_rel, b)
-		var z_next: float = compute_mountain_z(bx, by + 1.5, steepness, cliff_cov, pass_w, cliff_rel, b)
-		if z_cur - z_next >= 1.3 and hypotf(bx, z_cur - spawn_z) >= 16.0:
-			var rad: float = 1.9 + rng.randf() * 2.4
-			boulders.append({
-				"variant": rng.randi_range(0, 2),
-				"pos": Vector3(bx, by - rad * 0.16, z_cur - rad * 0.22),
-				"scale": Vector3(rad * (0.9 + rng.randf() * 0.5), rad * (0.68 + rng.randf() * 0.35), rad * (0.9 + rng.randf() * 0.5)),
-				"rot": Vector3((rng.randf() - 0.5) * 0.5, rng.randf() * TAU, (rng.randf() - 0.5) * 0.5),
-			})
-			obstacles.append(ObstacleData.new(bx, by, z_cur, rad * 0.85, by + rad * 0.65))
-
-	# Sparse, spacious terrain-carved caves & rock bulges (deterministic macro-grid, Stage III+)
-	var min_cx_cell: int = floori(x_start / CAVE_CELL_W)
-	var max_cx_cell: int = floori((x_start + CHUNK_W) / CAVE_CELL_W)
-	var min_cy_cell: int = floori(y_start / CAVE_CELL_H)
-	var max_cy_cell: int = floori((y_start + BAND_H) / CAVE_CELL_H)
-	for ccx in range(min_cx_cell, max_cx_cell + 1):
-		for ccy in range(min_cy_cell, max_cy_cell + 1):
-			var spec: Dictionary = compute_cave_spec_for_cell(ccx, ccy, b)
-			if spec.is_empty():
-				continue
-			var sx: float = float(spec["cx"])
-			var sy: float = float(spec["cy"])
-			if sx < x_start or sx >= x_start + CHUNK_W or sy < y_start or sy >= y_start + BAND_H:
-				continue
-
-			var cave_type: int = int(spec["cave_type"])
-			var rx: float = float(spec["rx"])
-			var ry: float = float(spec["ry"])
-			var recess: float = float(spec["recess"])
-			var hood_protrude: float = float(spec["hood_protrude"])
-			var yaw_off: float = float(spec["yaw"])
-			var seed_v: float = float(spec["seed_v"])
-
-			var z_carved: float = compute_mountain_z(sx, sy, steepness, cliff_cov, pass_w, cliff_rel, b)
-			var carve_here: float = compute_cave_carve_at(sx, sy, b).x
-			var sz_surface: float = z_carved + carve_here
-
-			var z_fn := func(wx: float, wy: float) -> float:
-				return compute_mountain_z(wx, wy, steepness, cliff_cov, pass_w, cliff_rel, b)
-			var col_fn := func(wx: float, wy: float, wz: float, zb: float) -> Color:
-				return compute_vertex_color(wx, wy, wz, zb, steepness, b)
-
-			var cave_arrays: Dictionary = AscentPropMeshes.build_terrain_cave_arrays(
-				sx, sy, sz_surface, yaw_off, rx, ry, recess, hood_protrude, cave_type, seed_v, z_fn, col_fn
-			)
-			caves.append({
-				"pos": Vector3(sx, sy, sz_surface),
-				"verts": cave_arrays["verts"],
-				"normals": cave_arrays["normals"],
-				"colors": cave_arrays["colors"],
-			})
-
-			var cos_y: float = cos(yaw_off)
-			var sin_y: float = sin(yaw_off)
-			for wall in [
-				Vector3(-rx * 0.96, hood_protrude * 0.25, rx * 0.28),
-				Vector3(rx * 0.96, hood_protrude * 0.25, rx * 0.28),
-			]:
-				var rx_w: float = wall.x * cos_y + wall.y * sin_y
-				var rz_w: float = -wall.x * sin_y + wall.y * cos_y
-				obstacles.append(ObstacleData.new(sx + rx_w, sy, sz_surface + rz_w, wall.z, sy + ry * 0.95))
-
-			var shelter_z: float = z_carved + hood_protrude * 0.22 + recess * 0.14
-			shelters.append(ShelterData.new(sx, sy, shelter_z, maxf(5.5, rx * 0.98)))
-
-	# Expedition marker flags
-	if y_start >= b.II + 20.0 and y_start < b.IV and rng.randf() < 0.14:
-		var fx: float = x_start + rng.randf() * CHUNK_W
-		var fy: float = y_start + rng.randf() * BAND_H
-		var fz: float = compute_mountain_z(fx, fy, steepness, cliff_cov, pass_w, cliff_rel, b)
-		flags.append({"fx": fx, "fy": fy, "fz": fz, "rz": (rng.randf() - 0.5) * 0.2, "ry": rng.randf() * TAU})
-
-	# High-altitude monoliths / ruins (probed & extended downward until 100% of base is buried in solid ground)
-	if y_start >= b.IV + 20.0 and rng.randf() < 0.075:
-		var rx_ruin: float = x_start + rng.randf() * CHUNK_W
-		var ry_ruin: float = y_start + rng.randf() * BAND_H
-		var rz_ruin: float = compute_mountain_z(rx_ruin, ry_ruin, steepness, cliff_cov, pass_w, cliff_rel, b)
-		var visible_h: float = 10.5 + rng.randf() * 8.0
-		var w_scale: float = 2.6 + rng.randf() * 1.5
-		var rz_base: float = rz_ruin - w_scale * 0.32
-		var half_r: float = w_scale * 0.64
-
-		var embed_depth: float = 4.5
-		var fully_buried: bool = false
-		for step_d in 22:
-			embed_depth = 4.5 + float(step_d) * 2.0
-			var test_y: float = ry_ruin - embed_depth
-			var ok: bool = true
-			for corner in [
-				Vector2(0.0, half_r),
-				Vector2(-half_r, half_r),
-				Vector2(half_r, half_r),
-				Vector2(-half_r, -half_r),
-				Vector2(half_r, -half_r),
-			]:
-				var pt_x: float = rx_ruin + corner.x
-				var pt_z: float = rz_base + corner.y
-				var gz: float = compute_mountain_z(pt_x, test_y, steepness, cliff_cov, pass_w, cliff_rel, b)
-				if pt_z > gz - 0.55:
-					ok = false
-					break
-			if ok:
-				fully_buried = true
-				break
-
-		if fully_buried:
-			var total_h: float = visible_h + embed_depth
-			ruins.append({
-				"pos": Vector3(rx_ruin, ry_ruin - embed_depth, rz_base),
-				"scale": Vector3(w_scale, total_h, w_scale),
-				"rot": Vector3((rng.randf() - 0.5) * 0.08, rng.randf() * TAU, (rng.randf() - 0.5) * 0.08),
-			})
-			obstacles.append(ObstacleData.new(rx_ruin, ry_ruin, rz_base, w_scale * 0.58, ry_ruin + visible_h * 0.9))
-
-	return {
-		"key": key,
-		"gen_id": gen_id,
-		"verts": verts,
-		"normals": normals,
-		"colors": colors,
-		"heights": heights,
-		"obstacles": obstacles,
-		"shelters": shelters,
-		"tree_xforms": tree_xforms,
-		"boulders": boulders,
-		"caves": caves,
-		"flags": flags,
-		"ruins": ruins,
-	}
+static func _set_vis_range(inst: GeometryInstance3D, begin_d: float, end_d: float, smooth_fade: bool = false) -> void:
+	inst.visibility_range_begin = begin_d
+	inst.visibility_range_end = end_d
+	inst.visibility_range_begin_margin = 40.0 if (smooth_fade and begin_d > 0.0) else (10.0 if begin_d > 0.0 else 0.0)
+	inst.visibility_range_end_margin = 40.0 if (smooth_fade and end_d > 0.0) else (10.0 if end_d > 0.0 else 0.0)
+	inst.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF if smooth_fade else GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 
 
 func _build_chunk_node_from_payload(payload: Dictionary) -> Node3D:
@@ -820,24 +859,69 @@ func _build_chunk_node_from_payload(payload: Dictionary) -> Node3D:
 	mesh_inst.material_override = terrain_mat
 	mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	# Compensate AABB for curved mountain vertex displacement so edge chunks never frustum-cull prematurely
-	mesh_inst.extra_cull_margin = 56.0
+	mesh_inst.extra_cull_margin = 84.0
 	group.add_child(mesh_inst)
 
-	var tree_xforms: Array = payload["tree_xforms"]
-	if not tree_xforms.is_empty():
-		group.add_child(_make_prop_multimesh(trunk_mesh, trunk_mat, tree_xforms))
-		group.add_child(_make_prop_multimesh(pine_foliage_mesh, pine_mat, tree_xforms))
+	var tree_tiles: Array = payload["tree_tiles"]
+	for v_idx in tree_tiles.size():
+		var tiles: Dictionary = tree_tiles[v_idx]
+		for tk in tiles:
+			var tx_list: Array = tiles[tk]
+			group.add_child(AscentWorldFeatures.make_prop_multimesh(trunk_meshes[v_idx], trunk_mat, tx_list))
+			var near_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(pine_foliage_meshes[v_idx], pine_mat, tx_list)
+			_set_vis_range(near_f, 0.0, TREE_LOD_DIST, false)
+			group.add_child(near_f)
+			var far_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(pine_foliage_lod_meshes[v_idx], pine_mat, tx_list, false)
+			_set_vis_range(far_f, TREE_LOD_DIST, 0.0, false)
+			group.add_child(far_f)
 
-	for b_info in payload["boulders"]:
-		var bm := MeshInstance3D.new()
-		bm.mesh = boulder_meshes[int(b_info["variant"]) % boulder_meshes.size()]
-		bm.material_override = boulder_mat
-		bm.position = b_info["pos"]
-		bm.scale = b_info["scale"]
-		bm.rotation = b_info["rot"]
-		bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		bm.extra_cull_margin = 56.0
-		group.add_child(bm)
+	var snag_xforms: Array = payload["snag_xforms"]
+	if not snag_xforms.is_empty():
+		group.add_child(AscentWorldFeatures.make_prop_multimesh(snag_mesh, snag_mat, snag_xforms))
+
+	var shrub_tiles: Dictionary = payload["shrub_tiles"]
+	for tk in shrub_tiles:
+		var sh_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(shrub_mesh, shrub_mat, shrub_tiles[tk], false)
+		_set_vis_range(sh_inst, 0.0, SHRUB_VIS_DIST)
+		group.add_child(sh_inst)
+
+	var grass_tiles: Dictionary = payload["grass_tiles"]
+	for tk in grass_tiles:
+		var g_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(grass_mesh, grass_mat, grass_tiles[tk], false)
+		g_inst.extra_cull_margin = 4.0
+		_set_vis_range(g_inst, 0.0, GRASS_VIS_DIST)
+		group.add_child(g_inst)
+
+	var log_xforms: Array = payload["log_xforms"]
+	if not log_xforms.is_empty():
+		group.add_child(AscentWorldFeatures.make_prop_multimesh(log_mesh, log_mat, log_xforms))
+
+	var boulder_tiles: Array = payload["boulder_tiles"]
+	for v_idx in boulder_tiles.size():
+		var b_tiles: Dictionary = boulder_tiles[v_idx]
+		for tk in b_tiles:
+			var cast_s: bool = (v_idx <= 2 or v_idx == 5 or v_idx == 6 or v_idx == 7)
+			var b_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(boulder_meshes[v_idx], boulder_mat, b_tiles[tk], cast_s)
+			if v_idx == 3 or v_idx == 4 or v_idx == 8:
+				_set_vis_range(b_inst, 0.0, SMALL_STONE_VIS_DIST)
+			group.add_child(b_inst)
+
+	var w_verts: PackedVector3Array = payload["water_verts"]
+	if not w_verts.is_empty():
+		var w_arrays: Array = []
+		w_arrays.resize(Mesh.ARRAY_MAX)
+		w_arrays[Mesh.ARRAY_VERTEX] = w_verts
+		w_arrays[Mesh.ARRAY_NORMAL] = payload["water_norms"]
+		w_arrays[Mesh.ARRAY_TEX_UV] = payload["water_uvs"]
+		w_arrays[Mesh.ARRAY_COLOR] = payload["water_cols"]
+		var w_mesh := ArrayMesh.new()
+		w_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, w_arrays)
+		var wm := MeshInstance3D.new()
+		wm.mesh = w_mesh
+		wm.material_override = water_mat
+		wm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		wm.extra_cull_margin = 84.0
+		group.add_child(wm)
 
 	for cv in payload["caves"]:
 		var cave_arrays: Array = []
@@ -853,42 +937,35 @@ func _build_chunk_node_from_payload(payload: Dictionary) -> Node3D:
 		cm.material_override = terrain_mat
 		cm.position = cv["pos"]
 		cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		cm.extra_cull_margin = 56.0
+		cm.extra_cull_margin = 84.0
 		group.add_child(cm)
 
-	for fl in payload["flags"]:
-		var fx: float = float(fl["fx"])
-		var fy: float = float(fl["fy"])
-		var fz: float = float(fl["fz"])
-		var flag_root := Node3D.new()
-		flag_root.position = Vector3(fx, fy - 0.1, fz)
-		flag_root.rotation = Vector3(0.0, float(fl["ry"]), float(fl["rz"]))
+	var fp_xforms: Array = payload["flag_pole_xforms"]
+	if not fp_xforms.is_empty():
+		group.add_child(AscentWorldFeatures.make_prop_multimesh(flag_pole_mesh, trunk_mat, fp_xforms))
+		var fc_inst := AscentWorldFeatures.make_prop_multimesh(flag_pennant_mesh, flag_mat, payload["flag_cloth_xforms"])
+		fc_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		group.add_child(fc_inst)
 
-		var pole := MeshInstance3D.new()
-		pole.mesh = flag_pole_mesh
-		pole.material_override = trunk_mat
-		pole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		pole.extra_cull_margin = 56.0
-		flag_root.add_child(pole)
+	var ruin_xforms: Array = payload["ruin_xforms"]
+	if not ruin_xforms.is_empty():
+		group.add_child(AscentWorldFeatures.make_prop_multimesh(ruin_mesh, ruin_mat, ruin_xforms))
 
-		var cloth := MeshInstance3D.new()
-		cloth.mesh = flag_pennant_mesh
-		cloth.material_override = flag_mat
-		cloth.position = Vector3(0.0, 3.15, 0.0)
-		cloth.extra_cull_margin = 56.0
-		flag_root.add_child(cloth)
-		group.add_child(flag_root)
-
-	for ru in payload["ruins"]:
-		var rm := MeshInstance3D.new()
-		rm.mesh = ruin_mesh
-		rm.material_override = ruin_mat
-		rm.position = ru["pos"]
-		rm.scale = ru["scale"]
-		rm.rotation = ru["rot"]
-		rm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		rm.extra_cull_margin = 56.0
-		group.add_child(rm)
+	var f_verts: PackedVector3Array = payload["fissure_verts"]
+	if not f_verts.is_empty():
+		var f_arrays: Array = []
+		f_arrays.resize(Mesh.ARRAY_MAX)
+		f_arrays[Mesh.ARRAY_VERTEX] = f_verts
+		f_arrays[Mesh.ARRAY_NORMAL] = payload["fissure_norms"]
+		f_arrays[Mesh.ARRAY_TEX_UV] = payload["fissure_uvs"]
+		var f_mesh := ArrayMesh.new()
+		f_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, f_arrays)
+		var fm := MeshInstance3D.new()
+		fm.mesh = f_mesh
+		fm.material_override = fissure_mat
+		fm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fm.extra_cull_margin = 84.0
+		group.add_child(fm)
 
 	return group
 
@@ -902,26 +979,24 @@ func _commit_chunk_payload(payload: Dictionary) -> void:
 	var data := ChunkData.new()
 	data.group = group
 	data.heights = payload["heights"]
+	data.sub_y = int(payload.get("sub_y", 1))
 	data.obstacles.assign(payload["obstacles"])
 	data.shelters.assign(payload["shelters"])
+	data.anchors.assign(payload["anchors"])
+	for cv in payload["caves"]:
+		data.caves.append(AscentWorldFeatures.CaveColliderData.new(
+			cv["pos"] as Vector3,
+			cv["verts"] as PackedVector3Array,
+			cv["normals"] as PackedVector3Array,
+			float(cv.get("bound_r", 14.0))
+		))
+
+	if chunk_debug_visible:
+		data.debug_inst = _make_chunk_debug_inst(key.x, key.y, data.heights, data.sub_y)
+		group.add_child(data.debug_inst)
 
 	add_child(group)
 	active_chunks[key] = data
-
-
-func _make_prop_multimesh(mesh_res: Mesh, mat: ShaderMaterial, xforms: Array) -> MultiMeshInstance3D:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh_res
-	mm.instance_count = xforms.size()
-	for i in xforms.size():
-		mm.set_instance_transform(i, xforms[i])
-	var inst := MultiMeshInstance3D.new()
-	inst.multimesh = mm
-	inst.material_override = mat
-	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	inst.extra_cull_margin = 56.0
-	return inst
 
 
 func _enqueue_chunk_async(cx: int, b: int, key: Vector2i) -> void:
@@ -955,64 +1030,130 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, max_bu
 		if WorkerThreadPool.is_task_completed(_active_task_ids[i]):
 			_active_task_ids.remove_at(i)
 
+	if _lod_task_id != -1 and WorkerThreadPool.is_task_completed(_lod_task_id):
+		_lod_task_id = -1
+	_apply_pending_distant_lod()
+
+	if absf(px - _lod_center_x) > 950.0:
+		_enqueue_distant_lod_async(px)
+
+	var move_dx: float = px - _last_stream_px
+	var move_dy: float = py - _last_stream_py
+	var fast_moving: bool = (max_budget >= 20) and (move_dx * move_dx + move_dy * move_dy > 0.25)
+	_last_stream_px = px
+	_last_stream_py = py
+
+	# Stagger chunk Node3D deletions cleanly across frames to prevent GC/scene spikes on warps
+	var max_frees: int = 6 if fast_moving else 4
+	var freed_this_frame: int = 0
+	while not _free_queue.is_empty() and freed_this_frame < max_frees:
+		var fn: Node3D = _free_queue.pop_back()
+		if is_instance_valid(fn):
+			fn.queue_free()
+		freed_this_frame += 1
+
 	var cur_cx: int = int(floorf(px / CHUNK_W))
 	var cur_band: int = int(floorf(py / BAND_H))
+	var max_stream_dist: float = settings.render_distance * 1.12
+	var chunk_grid_changed: bool = (
+		instant
+		or cur_cx != _last_stream_cx
+		or cur_band != _last_stream_band
+		or not is_equal_approx(max_stream_dist, _last_stream_dist)
+	)
 
-	var chunk_rad_x: int = clampi(int(roundf(settings.render_distance / 52.0)), 4, 24)
-	var chunk_rad_y: int = clampi(int(roundf(settings.render_distance / 80.0)), 3, 16)
+	var cur_z_base: float = AscentTerrainGen.compute_base_mountain_z(py, settings.overall_steepness, bounds)
 
-	var min_band: int = maxi(-3, cur_band - chunk_rad_y)
-	var max_band: int = cur_band + chunk_rad_y
+	# 1. Recompute & pre-sort wanted chunk list nearest-first ONLY when crossing a chunk boundary or on warp
+	if chunk_grid_changed:
+		_last_stream_cx = cur_cx
+		_last_stream_band = cur_band
+		_last_stream_dist = max_stream_dist
 
-	# 1. Build wanted chunk set first so stale pending/active chunks are purged cleanly
-	var wanted: Dictionary = {}
-	for b in range(min_band, max_band + 1):
-		for dx in range(-chunk_rad_x, chunk_rad_x + 1):
-			wanted[Vector2i(cur_cx + dx, b)] = true
+		var z_above: float = AscentTerrainGen.compute_base_mountain_z(py + BAND_H, settings.overall_steepness, bounds)
+		var band_horiz_up: float = sqrt(BAND_H * BAND_H + (cur_z_base - z_above) * (cur_z_base - z_above))
+		var z_below_b: float = AscentTerrainGen.compute_base_mountain_z(maxf(0.0, py - BAND_H), settings.overall_steepness, bounds)
+		var band_horiz_dn: float = maxf(BAND_H, sqrt(BAND_H * BAND_H + (z_below_b - cur_z_base) * (z_below_b - cur_z_base)))
 
-	# 2. Remove out-of-range active chunks
-	var to_remove: Array[Vector2i] = []
-	for key in active_chunks.keys():
-		if not wanted.has(key):
-			to_remove.append(key)
-	for key in to_remove:
-		var old_chunk: ChunkData = active_chunks[key]
-		old_chunk.group.queue_free()
-		active_chunks.erase(key)
+		var chunk_rad_x: int = clampi(int(ceilf(max_stream_dist / CHUNK_W)), 4, 16)
+		var chunk_rad_y_up: int = clampi(int(ceilf(max_stream_dist / maxf(BAND_H, band_horiz_up))) + 1, 3, 11)
+		var chunk_rad_y_dn: int = clampi(int(ceilf(max_stream_dist / maxf(BAND_H, band_horiz_dn))) + 1, 3, 10)
 
-	# 3. Drain nearest ready payloads that are still wanted (drops stale payloads when moving/backtracking)
-	var ready_batch: Array[Dictionary] = []
+		var min_band: int = maxi(-2, cur_band - chunk_rad_y_dn)
+		var max_band: int = cur_band + chunk_rad_y_up
+
+		var wanted: Dictionary = {}
+		var wanted_scored: Array[Dictionary] = []
+		var max_dist_sq: float = max_stream_dist * max_stream_dist
+		for b in range(min_band, max_band + 1):
+			var b_y_min: float = float(b) * BAND_H
+			var near_y: float = clampf(py, b_y_min, b_y_min + BAND_H)
+			var near_z: float = AscentTerrainGen.compute_base_mountain_z(near_y, settings.overall_steepness, bounds)
+			var dz_b: float = near_z - cur_z_base
+			var dy_b: float = near_y - py
+			var band_dist_sq: float = dz_b * dz_b + dy_b * dy_b
+			if band_dist_sq > max_dist_sq * 1.15 and absi(b - cur_band) > 1:
+				continue
+
+			var mid_y: float = (float(b) + 0.5) * BAND_H
+			var mid_z: float = AscentTerrainGen.compute_base_mountain_z(mid_y, settings.overall_steepness, bounds) - cur_z_base
+			var mid_dy: float = mid_y - py
+			var yz_dist_sq: float = mid_dy * mid_dy + mid_z * mid_z
+
+			for dx in range(-chunk_rad_x, chunk_rad_x + 1):
+				var cx_cand: int = cur_cx + dx
+				var c_x_min: float = float(cx_cand) * CHUNK_W
+				var near_x: float = clampf(px, c_x_min, c_x_min + CHUNK_W)
+				var dx_c: float = near_x - px
+				if dx_c * dx_c + band_dist_sq > max_dist_sq * 1.15 and (absi(dx) > 1 or absi(b - cur_band) > 1):
+					continue
+				var key := Vector2i(cx_cand, b)
+				wanted[key] = true
+				var mid_dx: float = (float(cx_cand) + 0.5) * CHUNK_W - px
+				wanted_scored.append({
+					"key": key,
+					"dist_score": int(mid_dx * mid_dx + yz_dist_sq),
+				})
+		wanted_scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return int(a["dist_score"]) < int(b["dist_score"])
+		)
+		_cached_wanted = wanted
+		_ordered_wanted.clear()
+		for item in wanted_scored:
+			_ordered_wanted.append(item["key"])
+
+		var to_remove: Array[Vector2i] = []
+		for key in active_chunks.keys():
+			if not _cached_wanted.has(key):
+				to_remove.append(key)
+		for key in to_remove:
+			var old_chunk: ChunkData = active_chunks[key]
+			old_chunk.group.visible = false
+			_free_queue.append(old_chunk.group)
+			active_chunks.erase(key)
+
+	# 2. Drain nearest ready payloads in pre-sorted order strictly inside CPU/GPU frame budget
+	var ready_keys: Array[Vector2i] = []
 	var in_flight_snap: Dictionary
 	var pending_snap: Dictionary = {}
 	var cur_gen: int
 	var in_flight_count: int
+	var need_missing_scan: bool = false
 
 	_queue_mutex.lock()
 	cur_gen = _generation_id
-
-	var stale_pending: Array[Vector2i] = []
-	var valid_ready: Array[Dictionary] = []
-	for pk_var in _pending_payloads.keys():
-		var pk: Vector2i = pk_var
-		if not wanted.has(pk) or active_chunks.has(pk):
-			stale_pending.append(pk)
-		else:
-			valid_ready.append({
-				"key": pk,
-				"dist_score": absi(pk.y - cur_band) * 2 + absi(pk.x - cur_cx),
-			})
-	for sk in stale_pending:
-		_pending_payloads.erase(sk)
-
-	valid_ready.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a["dist_score"]) < int(b["dist_score"])
-	)
-
-	var commit_limit: int = valid_ready.size() if instant else mini(valid_ready.size(), max_budget)
-	for i in commit_limit:
-		var rk: Vector2i = valid_ready[i]["key"]
-		ready_batch.append(_pending_payloads[rk])
-		_pending_payloads.erase(rk)
+	if not _pending_payloads.is_empty():
+		var stale_pending: Array[Vector2i] = []
+		for pk_var in _pending_payloads.keys():
+			var pk: Vector2i = pk_var
+			if not _cached_wanted.has(pk) or active_chunks.has(pk):
+				stale_pending.append(pk)
+		for sk in stale_pending:
+			_pending_payloads.erase(sk)
+		if not _pending_payloads.is_empty():
+			for wk in _ordered_wanted:
+				if _pending_payloads.has(wk):
+					ready_keys.append(wk)
 
 	for pk_var in _pending_payloads.keys():
 		pending_snap[pk_var] = true
@@ -1020,67 +1161,79 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, max_bu
 	in_flight_count = _in_flight.size()
 	_queue_mutex.unlock()
 
-	for payload in ready_batch:
-		if int(payload["gen_id"]) == cur_gen:
-			_commit_chunk_payload(payload)
-
-	# 4. Find all missing wanted chunks, prioritized closest-first
-	var missing: Array[Dictionary] = []
-	for key_var in wanted.keys():
-		var key: Vector2i = key_var
-		if active_chunks.has(key):
-			continue
-		if not instant and (in_flight_snap.has(key) or pending_snap.has(key)):
-			continue
-		missing.append({
-			"cx": key.x,
-			"b": key.y,
-			"key": key,
-			"dist_score": absi(key.y - cur_band) * 2 + absi(key.x - cur_cx),
-		})
-
-	if missing.is_empty():
-		return
-
-	missing.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return int(a["dist_score"]) < int(b["dist_score"])
-	)
-
-	if instant:
-		var sync_count: int = 0
-		for item in missing:
-			var dist_score: int = int(item["dist_score"])
-			if dist_score <= 4 and sync_count < 9:
-				var payload: Dictionary = _build_chunk_payload(
-					int(item["cx"]),
-					int(item["b"]),
-					cur_gen,
-					settings.overall_steepness,
-					settings.cliff_coverage,
-					settings.pass_width,
-					settings.cliff_relief,
-					bounds
-				)
+	if not ready_keys.is_empty():
+		var commit_budget_usec: int = 2800 if fast_moving else 1200
+		var max_commits: int = ready_keys.size() if instant else (4 if fast_moving else 2)
+		var commit_start_usec: int = Time.get_ticks_usec()
+		var committed: int = 0
+		for rk in ready_keys:
+			if not instant:
+				if committed >= max_commits:
+					break
+				if committed >= 1 and (Time.get_ticks_usec() - commit_start_usec) >= commit_budget_usec:
+					break
+			var payload: Dictionary = {}
+			_queue_mutex.lock()
+			if _pending_payloads.has(rk):
+				payload = _pending_payloads[rk]
+				_pending_payloads.erase(rk)
+				pending_snap.erase(rk)
+			_queue_mutex.unlock()
+			if not payload.is_empty() and int(payload["gen_id"]) == cur_gen:
 				_commit_chunk_payload(payload)
-				sync_count += 1
-			elif in_flight_count < MAX_IN_FLIGHT:
-				_enqueue_chunk_async(int(item["cx"]), int(item["b"]), item["key"])
+				committed += 1
+
+	need_missing_scan = instant or active_chunks.size() < _cached_wanted.size()
+
+	# 3. Queue missing wanted chunks closest-first using pre-sorted _ordered_wanted
+	if need_missing_scan:
+		if instant:
+			var sync_count: int = 0
+			for key in _ordered_wanted:
+				if active_chunks.has(key):
+					continue
+				var near_player: bool = absi(key.x - cur_cx) <= 1 and absi(key.y - cur_band) <= 1
+				if near_player and sync_count < 9:
+					var payload: Dictionary = _build_chunk_payload(
+						key.x,
+						key.y,
+						cur_gen,
+						settings.overall_steepness,
+						settings.cliff_coverage,
+						settings.pass_width,
+						settings.cliff_relief,
+						bounds
+					)
+					_commit_chunk_payload(payload)
+					sync_count += 1
+				elif in_flight_count < _max_in_flight and not in_flight_snap.has(key) and not pending_snap.has(key):
+					_enqueue_chunk_async(key.x, key.y, key)
+					in_flight_count += 1
+		elif in_flight_count < _max_in_flight:
+			for key in _ordered_wanted:
+				if active_chunks.has(key) or in_flight_snap.has(key) or pending_snap.has(key):
+					continue
+				_enqueue_chunk_async(key.x, key.y, key)
 				in_flight_count += 1
-	else:
-		# Strictly cap concurrent in-flight worker tasks so backtracking regenerates instantaneously
-		var avail_slots: int = maxi(0, MAX_IN_FLIGHT - in_flight_count)
-		var max_queue: int = mini(missing.size(), avail_slots)
-		for i in max_queue:
-			var item: Dictionary = missing[i]
-			_enqueue_chunk_async(int(item["cx"]), int(item["b"]), item["key"])
+				if in_flight_count >= _max_in_flight:
+					break
+
+	if chunk_debug_visible:
+		_update_cur_chunk_highlight(px, py)
 
 
-func get_nearby_obstacles(px: float, py: float) -> Array[ObstacleData]:
-	var result: Array[ObstacleData] = []
+func get_nearby_obstacles(px: float, py: float) -> Array[AscentWorldFeatures.ObstacleData]:
+	var result: Array[AscentWorldFeatures.ObstacleData] = []
 	var cur_cx: int = int(floorf(px / CHUNK_W))
 	var cur_band: int = int(floorf(py / BAND_H))
-	for b in range(cur_band - 1, cur_band + 2):
-		for dx in range(-1, 2):
+	var local_x: float = px - float(cur_cx) * CHUNK_W
+	var local_y: float = py - float(cur_band) * BAND_H
+	var min_dx: int = -1 if local_x < 14.0 else 0
+	var max_dx: int = 1 if local_x > CHUNK_W - 14.0 else 0
+	var min_db: int = -1 if local_y < 14.0 else 0
+	var max_db: int = 1 if local_y > BAND_H - 14.0 else 0
+	for b in range(cur_band + min_db, cur_band + max_db + 1):
+		for dx in range(min_dx, max_dx + 1):
 			var key := Vector2i(cur_cx + dx, b)
 			if not active_chunks.has(key):
 				continue
@@ -1089,8 +1242,8 @@ func get_nearby_obstacles(px: float, py: float) -> Array[ObstacleData]:
 	return result
 
 
-func get_nearby_shelters(px: float, py: float) -> Array[ShelterData]:
-	var result: Array[ShelterData] = []
+func get_nearby_shelters(px: float, py: float) -> Array[AscentWorldFeatures.ShelterData]:
+	var result: Array[AscentWorldFeatures.ShelterData] = []
 	var cur_cx: int = int(floorf(px / CHUNK_W))
 	var cur_band: int = int(floorf(py / BAND_H))
 	for b in range(cur_band - 1, cur_band + 2):
@@ -1103,6 +1256,63 @@ func get_nearby_shelters(px: float, py: float) -> Array[ShelterData]:
 	return result
 
 
+func get_nearby_anchors(px: float, py: float) -> Array[AscentWorldFeatures.AnchorPointData]:
+	var result: Array[AscentWorldFeatures.AnchorPointData] = []
+	var cur_cx: int = int(floorf(px / CHUNK_W))
+	var cur_band: int = int(floorf(py / BAND_H))
+	for b in range(cur_band - 1, cur_band + 2):
+		for dx in range(-1, 2):
+			var key := Vector2i(cur_cx + dx, b)
+			if not active_chunks.has(key):
+				continue
+			var chunk: ChunkData = active_chunks[key]
+			result.append_array(chunk.anchors)
+	return result
+
+
+func get_nearby_caves(px: float, py: float) -> Array[AscentWorldFeatures.CaveColliderData]:
+	var result: Array[AscentWorldFeatures.CaveColliderData] = []
+	var cur_cx: int = int(floorf(px / CHUNK_W))
+	var cur_band: int = int(floorf(py / BAND_H))
+	for b in range(cur_band - 1, cur_band + 2):
+		for dx in range(-1, 2):
+			var key := Vector2i(cur_cx + dx, b)
+			if not active_chunks.has(key):
+				continue
+			var chunk: ChunkData = active_chunks[key]
+			result.append_array(chunk.caves)
+	return result
+
+
+func find_aimed_anchor(camera: Camera3D, px: float, py: float, max_dist: float = 4.0) -> Dictionary:
+	var orig: Vector3 = camera.global_position
+	var ray_dir: Vector3 = -camera.global_transform.basis.z.normalized()
+	var best_score: float = INF
+	var best_anchor: AscentWorldFeatures.AnchorPointData = null
+	var best_dist: float = 0.0
+
+	for anc in get_nearby_anchors(px, py):
+		var to_a: Vector3 = anc.pos - orig
+		var dist: float = to_a.length()
+		if dist > max_dist or dist < 0.25:
+			continue
+		var proj: float = to_a.dot(ray_dir)
+		if proj <= 0.0:
+			continue
+		var perp_sq: float = maxf(0.0, dist * dist - proj * proj)
+		if perp_sq > 0.72 * 0.72:
+			continue
+		var score: float = perp_sq + dist * 0.08
+		if score < best_score:
+			best_score = score
+			best_anchor = anc
+			best_dist = dist
+
+	if best_anchor == null:
+		return {}
+	return {"pos": best_anchor.pos, "normal": best_anchor.normal, "dist": best_dist}
+
+
 func resolve_wall_spheres(
 	px: float,
 	py: float,
@@ -1111,42 +1321,50 @@ func resolve_wall_spheres(
 	vz: float,
 	player_radius: float,
 	max_walk_ny: float,
-	any_pick_planted: bool
+	_any_pick_planted: bool
 ) -> Dictionary:
 	var out_px: float = px
+	var out_py: float = py
 	var out_pz: float = pz
 	var out_vx: float = vx
 	var out_vz: float = vz
 
-	var base_c: int = int(floorf(px / DX))
-	var base_r: int = int(floorf(py / DY))
-	var zs: PackedFloat32Array = _sample_local_6x6(base_c, base_r)
+	var sub_y_here: int = AscentTerrainGen.get_band_sub_y(int(floorf(py / BAND_H)), get_bounds())
+	var dr_w: int = clampi(sub_y_here + 1, 2, 5)
+	var grid: Dictionary = _sample_local_patch_grid(px, py, -1, 1, -dr_w, dr_w)
+	var xs: PackedFloat32Array = grid["xs"]
+	var ys: PackedFloat32Array = grid["ys"]
+	var zs: PackedFloat32Array = grid["zs"]
+	var c_pts: int = int(grid["c_pts"])
+	var r_pts: int = int(grid["r_pts"])
+
 	var tris: Array[Array] = []
-	for dr in range(-2, 3):
-		var r0: int = base_r + dr
-		var y0: float = float(r0) * DY
-		var y1: float = y0 + DY
-		var zrow0: int = (dr + 2) * 6
-		var zrow1: int = zrow0 + 6
-		for dc in range(-2, 3):
-			var c0: int = base_c + dc
-			var x0: float = float(c0) * DX
-			var x1: float = x0 + DX
-			var lc: int = dc + 2
-			var va := Vector3(x0, y0, zs[zrow0 + lc])
-			var vb := Vector3(x1, y0, zs[zrow0 + lc + 1])
-			var vc := Vector3(x0, y1, zs[zrow1 + lc])
-			var vd := Vector3(x1, y1, zs[zrow1 + lc + 1])
+	for ri in r_pts - 1:
+		var y0: float = ys[ri]
+		var y1: float = ys[ri + 1]
+		var zrow0: int = ri * c_pts
+		var zrow1: int = zrow0 + c_pts
+		for ci in c_pts - 1:
+			var x0: float = xs[ci]
+			var x1: float = xs[ci + 1]
+			var va := Vector3(x0, y0, zs[zrow0 + ci])
+			var vb := Vector3(x1, y0, zs[zrow0 + ci + 1])
+			var vc := Vector3(x0, y1, zs[zrow1 + ci])
+			var vd := Vector3(x1, y1, zs[zrow1 + ci + 1])
 			var n1: Vector3 = (vb - va).cross(vc - va).normalized()
+			if n1.z < 0.0:
+				n1 = -n1
 			if n1.y < max_walk_ny:
 				tris.append([va, vb, vc, n1])
 			var n2: Vector3 = (vd - vb).cross(vc - vb).normalized()
+			if n2.z < 0.0:
+				n2 = -n2
 			if n2.y < max_walk_ny:
 				tris.append([vb, vd, vc, n2])
 
 	var r_sq: float = player_radius * player_radius
-	for sphere_y in [0.88, 1.42]:
-		var probe := Vector3(out_px, py + sphere_y, out_pz)
+	for sphere_y in [0.75, 1.42]:
+		var probe := Vector3(out_px, out_py + sphere_y, out_pz)
 		for tri in tris:
 			var a: Vector3 = tri[0]
 			var b_v: Vector3 = tri[1]
@@ -1158,42 +1376,237 @@ func resolve_wall_spheres(
 			if dist_sq < r_sq and dist_sq > 1e-8:
 				var dist_w: float = sqrt(dist_sq)
 				var pen: float = player_radius - dist_w
-				var push_x: float = (diff.x / dist_w) * pen
-				var push_z: float = (diff.z / dist_w) * pen
+				var push_dir: Vector3 = diff / dist_w
+				if push_dir.dot(n) < 0.0:
+					push_dir = n
+					pen = player_radius + dist_w
+				var push_x: float = push_dir.x * pen
+				var push_z: float = push_dir.z * pen
 				out_px += push_x
 				out_pz += push_z
 				probe.x += push_x
 				probe.z += push_z
 				var dot_v: float = out_vx * n.x + out_vz * n.z
-				if dot_v < 0.0 and not any_pick_planted:
+				if dot_v < 0.0:
 					out_vx -= dot_v * n.x
 					out_vz -= dot_v * n.z
 
-	return {"px": out_px, "pz": out_pz, "vx": out_vx, "vz": out_vz}
+	# Solid triangle collision against nearby cave shelter rock shells (walls, back & ceiling arch)
+	var player_body_r: float = player_radius * 0.96
+	var cave_r_sq: float = player_body_r * player_body_r
+	for cv in get_nearby_caves(out_px, out_py):
+		var cpos: Vector3 = cv.pos
+		var max_r: float = cv.bound_r + 2.0
+		if absf(out_px - cpos.x) > max_r or absf(out_py - cpos.y) > max_r or absf(out_pz - cpos.z) > max_r:
+			continue
+		var cverts: PackedVector3Array = cv.verts
+		var cnorms: PackedVector3Array = cv.norms
+		var tri_count: int = cverts.size() / 3
+		for sphere_y in [0.48, 1.02, 1.54]:
+			var probe_c := Vector3(out_px, out_py + sphere_y, out_pz) - cpos
+			for ti in tri_count:
+				var idx3: int = ti * 3
+				var n_c: Vector3 = cnorms[idx3]
+				if n_c.y >= 0.42:
+					continue
+				var ca: Vector3 = cverts[idx3]
+				var cb: Vector3 = cverts[idx3 + 1]
+				var cc: Vector3 = cverts[idx3 + 2]
+				var closest_c: Vector3 = AscentMath.closest_point_on_triangle(probe_c, ca, cb, cc)
+				var diff_c: Vector3 = probe_c - closest_c
+				var dsq_c: float = diff_c.length_squared()
+				if dsq_c < cave_r_sq and dsq_c > 1e-8:
+					var dist_c: float = sqrt(dsq_c)
+					var push_c: Vector3 = diff_c / dist_c
+					if push_c.dot(n_c) < 0.0:
+						continue
+					var pen_c: float = player_body_r - dist_c
+					out_px += push_c.x * pen_c
+					out_pz += push_c.z * pen_c
+					if n_c.y < -0.25:
+						out_py += push_c.y * pen_c
+					probe_c = Vector3(out_px, out_py + sphere_y, out_pz) - cpos
+					var dot_vc: float = out_vx * n_c.x + out_vz * n_c.z
+					if dot_vc < 0.0:
+						out_vx -= dot_vc * n_c.x
+						out_vz -= dot_vc * n_c.z
+
+	# Hard continuous mountain surface clamp across torso & camera eye height (stops seeing through walls)
+	for check_h in [0.65, 1.38, 1.68]:
+		var max_surf_z: float = get_surface_z_fast(out_px, out_py + check_h)
+		if check_h > 1.5:
+			max_surf_z = maxf(max_surf_z, get_surface_z_fast(out_px - 0.18, out_py + check_h))
+			max_surf_z = maxf(max_surf_z, get_surface_z_fast(out_px + 0.18, out_py + check_h))
+		var min_z: float = max_surf_z + maxf(player_radius * 0.94, 0.44)
+		if out_pz < min_z:
+			out_pz = min_z
+			if out_vz < 0.0:
+				out_vz = 0.0
+
+	return {"px": out_px, "py": out_py, "pz": out_pz, "vx": out_vx, "vz": out_vz}
+
+
+func resolve_vehicle_walls(
+	px: float,
+	py: float,
+	pz: float,
+	vx: float,
+	vz: float,
+	body_radius: float,
+	max_climb_ny: float
+) -> Dictionary:
+	var out_px: float = px
+	var out_py: float = py
+	var out_pz: float = pz
+	var out_vx: float = vx
+	var out_vz: float = vz
+
+	var sub_y_here: int = AscentTerrainGen.get_band_sub_y(int(floorf(py / BAND_H)), get_bounds())
+	var dr_w: int = clampi(sub_y_here + 1, 2, 5)
+	var grid: Dictionary = _sample_local_patch_grid(px, py, -1, 1, -dr_w, dr_w)
+	var xs: PackedFloat32Array = grid["xs"]
+	var ys: PackedFloat32Array = grid["ys"]
+	var zs: PackedFloat32Array = grid["zs"]
+	var c_pts: int = int(grid["c_pts"])
+	var r_pts: int = int(grid["r_pts"])
+
+	var tris: Array[Array] = []
+	for ri in r_pts - 1:
+		var y0: float = ys[ri]
+		var y1: float = ys[ri + 1]
+		var zrow0: int = ri * c_pts
+		var zrow1: int = zrow0 + c_pts
+		for ci in c_pts - 1:
+			var x0: float = xs[ci]
+			var x1: float = xs[ci + 1]
+			var va := Vector3(x0, y0, zs[zrow0 + ci])
+			var vb := Vector3(x1, y0, zs[zrow0 + ci + 1])
+			var vc := Vector3(x0, y1, zs[zrow1 + ci])
+			var vd := Vector3(x1, y1, zs[zrow1 + ci + 1])
+			var n1: Vector3 = (vb - va).cross(vc - va).normalized()
+			if n1.z < 0.0:
+				n1 = -n1
+			if n1.y < max_climb_ny:
+				tris.append([va, vb, vc, n1])
+			var n2: Vector3 = (vd - vb).cross(vc - vb).normalized()
+			if n2.z < 0.0:
+				n2 = -n2
+			if n2.y < max_climb_ny:
+				tris.append([vb, vd, vc, n2])
+
+	# Compact bumper guard against true vertical/overhanging rock walls only (n.y < max_climb_ny)
+	var wall_r: float = minf(body_radius * 0.45, 0.42)
+	var r_sq: float = wall_r * wall_r
+	var probe := Vector3(out_px, out_py + 0.55, out_pz)
+	for tri in tris:
+		var a: Vector3 = tri[0]
+		var b_v: Vector3 = tri[1]
+		var c_v: Vector3 = tri[2]
+		var n: Vector3 = tri[3]
+		var closest: Vector3 = AscentMath.closest_point_on_triangle(probe, a, b_v, c_v)
+		var diff: Vector3 = probe - closest
+		var dist_sq: float = diff.length_squared()
+		if dist_sq < r_sq and dist_sq > 1e-8:
+			var dist_w: float = sqrt(dist_sq)
+			var pen: float = wall_r - dist_w
+			var push_dir: Vector3 = diff / dist_w
+			if push_dir.dot(n) < 0.0:
+				push_dir = n
+				pen = wall_r + dist_w
+			out_px += push_dir.x * pen
+			out_pz += push_dir.z * pen
+			probe.x = out_px
+			probe.z = out_pz
+			var dot_v: float = out_vx * n.x + out_vz * n.z
+			if dot_v < 0.0:
+				out_vx -= dot_v * n.x
+				out_vz -= dot_v * n.z
+
+	# Cave shelter solid rock walls
+	var cave_r: float = body_radius * 0.85
+	var cave_r_sq: float = cave_r * cave_r
+	for cv in get_nearby_caves(out_px, out_py):
+		var cpos: Vector3 = cv.pos
+		var max_r: float = cv.bound_r + 2.0
+		if absf(out_px - cpos.x) > max_r or absf(out_py - cpos.y) > max_r or absf(out_pz - cpos.z) > max_r:
+			continue
+		var cverts: PackedVector3Array = cv.verts
+		var cnorms: PackedVector3Array = cv.norms
+		var tri_count: int = cverts.size() / 3
+		var probe_c := Vector3(out_px, out_py + 0.72, out_pz) - cpos
+		for ti in tri_count:
+			var idx3: int = ti * 3
+			var n_c: Vector3 = cnorms[idx3]
+			if n_c.y >= 0.22:
+				continue
+			var closest_c: Vector3 = AscentMath.closest_point_on_triangle(probe_c, cverts[idx3], cverts[idx3 + 1], cverts[idx3 + 2])
+			var diff_c: Vector3 = probe_c - closest_c
+			var dsq_c: float = diff_c.length_squared()
+			if dsq_c < cave_r_sq and dsq_c > 1e-8:
+				var dist_c: float = sqrt(dsq_c)
+				var push_c: Vector3 = diff_c / dist_c
+				if push_c.dot(n_c) < 0.0:
+					continue
+				var pen_c: float = cave_r - dist_c
+				out_px += push_c.x * pen_c
+				out_pz += push_c.z * pen_c
+				probe_c = Vector3(out_px, out_py + 0.72, out_pz) - cpos
+				var dot_vc: float = out_vx * n_c.x + out_vz * n_c.z
+				if dot_vc < 0.0:
+					out_vx -= dot_vc * n_c.x
+					out_vz -= dot_vc * n_c.z
+
+	# Climb cleanly up only on genuine steep steps/ledges without micro-popping on triangle curvature
+	var surf_z_feet: float = get_surface_z_fast(out_px, out_py + 0.10)
+	if out_pz < surf_z_feet - 0.24:
+		var surf_z_above: float = get_surface_z_fast(out_px, out_py + 3.2)
+		if surf_z_above <= out_pz + 0.05:
+			var lo_y: float = out_py
+			var hi_y: float = out_py + 3.2
+			for _bi in 5:
+				var mid_y: float = (lo_y + hi_y) * 0.5
+				if get_surface_z_fast(out_px, mid_y) > out_pz:
+					lo_y = mid_y
+				else:
+					hi_y = mid_y
+			if hi_y - out_py > 0.16:
+				out_py = hi_y
+		else:
+			# True sheer vertical/overhanging cliff: keep vehicle outside without tunneling
+			var guard_z: float = get_surface_z_fast(out_px, out_py + 0.55) + 0.16
+			if out_pz < guard_z:
+				out_pz = guard_z
+				if out_vz < 0.0:
+					out_vz = 0.0
+
+	return {"px": out_px, "py": out_py, "pz": out_pz, "vx": out_vx, "vz": out_vz}
 
 
 func query_ground_at(px: float, py: float, pz: float) -> Dictionary:
 	var best_y: float = -INF
 	var best_n := Vector3(0.0, 1.0, 0.0)
-	var base_c: int = int(floorf(px / DX))
-	var base_r: int = int(floorf(py / DY))
-	var zs: PackedFloat32Array = _sample_local_6x6(base_c, base_r)
+	var sub_y_here: int = AscentTerrainGen.get_band_sub_y(int(floorf(py / BAND_H)), get_bounds())
+	var dr_g: int = clampi(sub_y_here * 2, 2, 6)
+	# Vertical raycast at px only intersects triangles inside column [base_c, base_c + 1] (5x faster!)
+	var grid: Dictionary = _sample_local_patch_grid(px, py, 0, 0, -dr_g, dr_g)
+	var xs: PackedFloat32Array = grid["xs"]
+	var ys: PackedFloat32Array = grid["ys"]
+	var zs: PackedFloat32Array = grid["zs"]
+	var c_pts: int = int(grid["c_pts"])
+	var r_pts: int = int(grid["r_pts"])
 
-	for dr in range(-2, 3):
-		var r0: int = base_r + dr
-		var y0: float = float(r0) * DY
-		var y1: float = y0 + DY
-		var zrow0: int = (dr + 2) * 6
-		var zrow1: int = zrow0 + 6
-		for dc in range(-2, 3):
-			var c0: int = base_c + dc
-			var x0: float = float(c0) * DX
-			var x1: float = x0 + DX
-			var lc: int = dc + 2
-			var va := Vector3(x0, y0, zs[zrow0 + lc])
-			var vb := Vector3(x1, y0, zs[zrow0 + lc + 1])
-			var vc := Vector3(x0, y1, zs[zrow1 + lc])
-			var vd := Vector3(x1, y1, zs[zrow1 + lc + 1])
+	for ri in r_pts - 1:
+		var y0: float = ys[ri]
+		var y1: float = ys[ri + 1]
+		var zrow0: int = ri * c_pts
+		var zrow1: int = zrow0 + c_pts
+		for ci in c_pts - 1:
+			var x0: float = xs[ci]
+			var x1: float = xs[ci + 1]
+			var va := Vector3(x0, y0, zs[zrow0 + ci])
+			var vb := Vector3(x1, y0, zs[zrow0 + ci + 1])
+			var vc := Vector3(x0, y1, zs[zrow1 + ci])
+			var vd := Vector3(x1, y1, zs[zrow1 + ci + 1])
 
 			var n1: Vector3 = (vb - va).cross(vc - va).normalized()
 			if n1.y >= 0.05:
@@ -1209,6 +1622,100 @@ func query_ground_at(px: float, py: float, pz: float) -> Dictionary:
 					best_y = hy2
 					best_n = n2
 
+	for cv in get_nearby_caves(px, py):
+		var cpos: Vector3 = cv.pos
+		var max_r: float = cv.bound_r + 2.0
+		if absf(px - cpos.x) > max_r or absf(py - cpos.y) > max_r or absf(pz - cpos.z) > max_r:
+			continue
+		var lx: float = px - cpos.x
+		var lz: float = pz - cpos.z
+		var ly: float = py - cpos.y
+		var cverts: PackedVector3Array = cv.verts
+		var cnorms: PackedVector3Array = cv.norms
+		var tri_count: int = cverts.size() / 3
+		for ti in tri_count:
+			var idx3: int = ti * 3
+			var nc: Vector3 = cnorms[idx3]
+			if nc.y < 0.14:
+				continue
+			var hy_c: float = AscentMath.raycast_vertical_tri(lx, lz, cverts[idx3], cverts[idx3 + 1], cverts[idx3 + 2])
+			if not is_nan(hy_c) and hy_c <= ly + 0.95 and hy_c >= ly - 1.65:
+				var world_hy: float = cpos.y + hy_c
+				if world_hy > best_y:
+					best_y = world_hy
+					best_n = nc
+
+	return {"y": best_y, "nx": best_n.x, "ny": best_n.y, "nz": best_n.z}
+
+
+func query_vehicle_ground_at(px: float, py: float, pz: float, max_step_up: float = 3.2) -> Dictionary:
+	var best_y: float = -INF
+	var best_n := Vector3(0.0, 1.0, 0.0)
+	var sub_y_here: int = AscentTerrainGen.get_band_sub_y(int(floorf(py / BAND_H)), get_bounds())
+	var dr_dn: int = clampi(sub_y_here * 2 + 1, 4, 8)
+	var dr_up: int = clampi(sub_y_here, 2, 4)
+	# Single X column [base_c, base_c + 1] + tight vertical window: 16-24 tris instead of 256 (eliminates car FPS drop!)
+	var grid: Dictionary = _sample_local_patch_grid(px, py, 0, 0, -dr_dn, dr_up)
+	var xs: PackedFloat32Array = grid["xs"]
+	var ys: PackedFloat32Array = grid["ys"]
+	var zs: PackedFloat32Array = grid["zs"]
+	var c_pts: int = int(grid["c_pts"])
+	var r_pts: int = int(grid["r_pts"])
+
+	for ri in r_pts - 1:
+		var y0: float = ys[ri]
+		var y1: float = ys[ri + 1]
+		var zrow0: int = ri * c_pts
+		var zrow1: int = zrow0 + c_pts
+		for ci in c_pts - 1:
+			var x0: float = xs[ci]
+			var x1: float = xs[ci + 1]
+			var va := Vector3(x0, y0, zs[zrow0 + ci])
+			var vb := Vector3(x1, y0, zs[zrow0 + ci + 1])
+			var vc := Vector3(x0, y1, zs[zrow1 + ci])
+			var vd := Vector3(x1, y1, zs[zrow1 + ci + 1])
+
+			var n1: Vector3 = (vb - va).cross(vc - va).normalized()
+			if n1.z < 0.0:
+				n1 = -n1
+			if n1.y >= 0.02:
+				var hy1: float = AscentMath.raycast_vertical_tri(px, pz, va, vb, vc)
+				if not is_nan(hy1) and hy1 <= py + max_step_up and hy1 > best_y:
+					best_y = hy1
+					best_n = n1
+
+			var n2: Vector3 = (vd - vb).cross(vc - vb).normalized()
+			if n2.z < 0.0:
+				n2 = -n2
+			if n2.y >= 0.02:
+				var hy2: float = AscentMath.raycast_vertical_tri(px, pz, vb, vd, vc)
+				if not is_nan(hy2) and hy2 <= py + max_step_up and hy2 > best_y:
+					best_y = hy2
+					best_n = n2
+
+	for cv in get_nearby_caves(px, py):
+		var cpos: Vector3 = cv.pos
+		var max_r: float = cv.bound_r + 2.0
+		if absf(px - cpos.x) > max_r or absf(py - cpos.y) > max_r or absf(pz - cpos.z) > max_r:
+			continue
+		var lx: float = px - cpos.x
+		var lz: float = pz - cpos.z
+		var ly: float = py - cpos.y
+		var cverts: PackedVector3Array = cv.verts
+		var cnorms: PackedVector3Array = cv.norms
+		var tri_count: int = cverts.size() / 3
+		for ti in tri_count:
+			var idx3: int = ti * 3
+			var nc: Vector3 = cnorms[idx3]
+			if nc.y < 0.14:
+				continue
+			var hy_c: float = AscentMath.raycast_vertical_tri(lx, lz, cverts[idx3], cverts[idx3 + 1], cverts[idx3 + 2])
+			if not is_nan(hy_c) and hy_c <= ly + 1.25 and hy_c >= ly - 2.4:
+				var world_hy: float = cpos.y + hy_c
+				if world_hy > best_y:
+					best_y = world_hy
+					best_n = nc
+
 	return {"y": best_y, "nx": best_n.x, "ny": best_n.y, "nz": best_n.z}
 
 
@@ -1220,31 +1727,33 @@ func raycast_mountain_surface(camera: Camera3D, px: float, py: float, max_dist: 
 	var hit_norm := Vector3.UP
 	var found: bool = false
 
-	var base_c: int = int(floorf(px / DX))
-	var base_r: int = int(floorf((py + 1.2) / DY))
-	var zs: PackedFloat32Array = _sample_local_6x6(base_c, base_r)
+	var grid: Dictionary = _sample_local_patch_grid(px, py + 1.2, -2, 2, -3, 3)
+	var xs: PackedFloat32Array = grid["xs"]
+	var ys: PackedFloat32Array = grid["ys"]
+	var zs: PackedFloat32Array = grid["zs"]
+	var c_pts: int = int(grid["c_pts"])
+	var r_pts: int = int(grid["r_pts"])
 
-	for dr in range(-2, 3):
-		var r0: int = base_r + dr
-		var y0: float = float(r0) * DY
-		var y1: float = y0 + DY
-		var zrow0: int = (dr + 2) * 6
-		var zrow1: int = zrow0 + 6
-		for dc in range(-2, 3):
-			var c0: int = base_c + dc
-			var x0: float = float(c0) * DX
-			var x1: float = x0 + DX
-			var lc: int = dc + 2
-			var va := Vector3(x0, y0, zs[zrow0 + lc])
-			var vb := Vector3(x1, y0, zs[zrow0 + lc + 1])
-			var vc := Vector3(x0, y1, zs[zrow1 + lc])
-			var vd := Vector3(x1, y1, zs[zrow1 + lc + 1])
+	for ri in r_pts - 1:
+		var y0: float = ys[ri]
+		var y1: float = ys[ri + 1]
+		var zrow0: int = ri * c_pts
+		var zrow1: int = zrow0 + c_pts
+		for ci in c_pts - 1:
+			var x0: float = xs[ci]
+			var x1: float = xs[ci + 1]
+			var va := Vector3(x0, y0, zs[zrow0 + ci])
+			var vb := Vector3(x1, y0, zs[zrow0 + ci + 1])
+			var vc := Vector3(x0, y1, zs[zrow1 + ci])
+			var vd := Vector3(x1, y1, zs[zrow1 + ci + 1])
 
 			var t1: float = AscentMath.ray_triangle_intersect(orig, ray_dir, va, vb, vc)
 			if not is_nan(t1) and t1 < best_t:
 				best_t = t1
 				hit_pos = orig + ray_dir * t1
 				hit_norm = (vb - va).cross(vc - va).normalized()
+				if hit_norm.z < 0.0:
+					hit_norm = -hit_norm
 				found = true
 
 			var t2: float = AscentMath.ray_triangle_intersect(orig, ray_dir, vb, vd, vc)
@@ -1252,6 +1761,26 @@ func raycast_mountain_surface(camera: Camera3D, px: float, py: float, max_dist: 
 				best_t = t2
 				hit_pos = orig + ray_dir * t2
 				hit_norm = (vd - vb).cross(vc - vb).normalized()
+				if hit_norm.z < 0.0:
+					hit_norm = -hit_norm
+				found = true
+
+	for cv in get_nearby_caves(px, py):
+		var cpos: Vector3 = cv.pos
+		var max_r: float = cv.bound_r + max_dist + 2.0
+		if absf(px - cpos.x) > max_r or absf(py - cpos.y) > max_r:
+			continue
+		var loc_orig: Vector3 = orig - cpos
+		var cverts: PackedVector3Array = cv.verts
+		var cnorms: PackedVector3Array = cv.norms
+		var tri_count: int = cverts.size() / 3
+		for ti in tri_count:
+			var idx3: int = ti * 3
+			var tc: float = AscentMath.ray_triangle_intersect(loc_orig, ray_dir, cverts[idx3], cverts[idx3 + 1], cverts[idx3 + 2])
+			if not is_nan(tc) and tc < best_t:
+				best_t = tc
+				hit_pos = orig + ray_dir * tc
+				hit_norm = cnorms[idx3]
 				found = true
 
 	if not found:
@@ -1260,34 +1789,20 @@ func raycast_mountain_surface(camera: Camera3D, px: float, py: float, max_dist: 
 
 
 func check_player_sheltered(px: float, py: float, pz: float, wx: float, wz: float) -> bool:
-	var sheltered: bool = false
-	var nearby_flank_obs: int = 0
+	for s in get_nearby_shelters(px, py):
+		if sqrt((s.x - px) * (s.x - px) + (s.z - pz) * (s.z - pz)) < s.radius and absf(s.y - py) < 3.6:
+			return true
 
 	for o in get_nearby_obstacles(px, py):
+		if o.radius < 1.0:
+			continue
 		var dx: float = o.x - px
 		var dz: float = o.z - pz
-		var dist: float = hypotf(dx, dz)
-		if dist < o.radius + 3.4 and py < o.top_y + 0.5:
+		var dist: float = sqrt(dx * dx + dz * dz)
+		if dist < o.radius + 2.0 and py < o.top_y + 0.1:
 			var d_len: float = dist if dist > 0.0001 else 1.0
 			var dot_val: float = (dx * wx + dz * wz) / d_len
-			if dot_val > 0.2:
-				sheltered = true
-			if dist < o.radius + 3.0:
-				nearby_flank_obs += 1
-
-	for s in get_nearby_shelters(px, py):
-		if hypotf(s.x - px, s.z - pz) < s.radius and absf(s.y - py) < 4.0:
-			sheltered = true
-
-	if sheltered or nearby_flank_obs >= 2:
-		return true
-
-	var up_g: Dictionary = query_ground_at(px + wx * 3.5, py + 2.5, pz + wz * 3.5)
-	if float(up_g["y"]) > py + 1.3 and float(up_g["ny"]) < 0.72:
-		return true
+			if dot_val > 0.35:
+				return true
 
 	return false
-
-
-static func hypotf(a: float, b: float) -> float:
-	return sqrt(a * a + b * b)

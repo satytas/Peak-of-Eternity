@@ -1,0 +1,10 @@
+# Godot 4 editor cache & local build state
+.godot/
+.mono/
+export_presets.cfg
+
+# Private AI dev notes (synced locally to PC, excluded from GitHub)
+.ai_notes/
+AI_*.md
+AGENTS.md
+CLAUDE.md

@@ -10,13 +10,21 @@ uniform float u_side_fog_strength = 0.35;
 uniform float u_side_fog_start_angle = 0.36;
 uniform float u_curve_amount = 0.85;
 uniform vec3 u_fog_color : source_color = vec3(0.604, 0.722, 0.831);
-uniform float u_fog_density = 0.0038;
+uniform float u_fog_density = 0.0024;
 uniform float u_render_distance = 850.0;
 
 uniform vec3 u_cloud_lit : source_color = vec3(0.97, 0.985, 1.0);
 uniform vec3 u_cloud_shadow : source_color = vec3(0.76, 0.84, 0.93);
 uniform float u_night_mix = 0.0;
 uniform float u_storm_strength = 0.0;
+uniform float u_cloud_cover_scale = 0.38;
+uniform float u_mist_blend = 0.0;
+uniform float u_layer_frac = 0.5;
+uniform float u_layer_seed = 0.0;
+uniform float u_cloud_top = 1600.0;
+uniform float u_b2 = 96.0;
+uniform float u_b3 = 800.0;
+uniform float u_steepness = 1.0;
 
 varying vec3 v_flat_world_pos;
 varying vec3 v_curve_world_pos;
@@ -39,11 +47,11 @@ float noise2d(vec2 p) {
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-float fbm_cloud(vec2 p) {
+float fbm_cloud(vec2 p, int octaves) {
 	mat2 rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
 	float sum = 0.0;
-	float amp = 0.52;
-	for (int i = 0; i < 4; i++) {
+	float amp = 0.54;
+	for (int i = 0; i < octaves; i++) {
 		sum += amp * noise2d(p);
 		p = rot * p * 2.04 + vec2(13.7, 7.9);
 		amp *= 0.50;
@@ -55,72 +63,93 @@ void vertex() {
 	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_flat_world_pos = world_pos;
 
-	float swell = (noise2d(world_pos.xz * 0.0085 + vec2(TIME * 0.028, TIME * 0.010)) - 0.5) * 14.0;
-	swell += (noise2d(world_pos.xz * 0.021 - vec2(TIME * 0.045, -TIME * 0.018)) - 0.5) * 5.5;
+	vec2 seed_off = vec2(u_layer_seed * 19.3, -u_layer_seed * 11.7);
+	float amp_scale = mix(0.65, 1.45, u_layer_frac);
+	// Large cumulus domes and low troughs so cloud tops vary noticeably in altitude
+	float macro_dome = (fbm_cloud(world_pos.xz * 0.00125 + seed_off * 0.03 + vec2(TIME * 0.009, TIME * 0.004), 2) - 0.5) * 118.0 * amp_scale;
+	float med_billow = (noise2d(world_pos.xz * 0.0044 + seed_off * 0.05 + vec2(TIME * 0.022, TIME * 0.008)) - 0.5) * 40.0 * amp_scale;
+	float fine_ripple = (noise2d(world_pos.xz * 0.0125 - seed_off * 0.08 - vec2(TIME * 0.034, -TIME * 0.014)) - 0.5) * 14.0;
+	float swell = macro_dome + med_billow + fine_ripple;
 	world_pos.y += swell;
 	v_swell = swell;
-
-	vec2 to_cam_xz = world_pos.xz - u_cam_pos.xz;
-	float side_signed = dot(to_cam_xz, u_cam_right);
-	float side_abs = max(0.0, abs(side_signed) - 14.0);
-	float curve_z = min(side_abs * side_abs * 0.00028 * u_curve_amount, 42.0);
-	float curve_y = min(side_abs * side_abs * 0.00010 * u_curve_amount, 16.0);
-	world_pos.xz += u_cam_fwd * curve_z;
-	world_pos.y -= curve_y;
 
 	v_curve_world_pos = world_pos;
 	VERTEX = (inverse(MODEL_MATRIX) * vec4(world_pos, 1.0)).xyz;
 }
 
 void fragment() {
-	vec2 uv = v_flat_world_pos.xz * 0.0052;
+	vec2 seed_uv = vec2(u_layer_seed * 0.137, -u_layer_seed * 0.091);
+	vec2 uv = v_flat_world_pos.xz * 0.00175 + seed_uv;
 	vec2 q = vec2(
-		fbm_cloud(uv + vec2(TIME * 0.013, 0.0)),
-		fbm_cloud(uv * 1.18 + vec2(4.2, -TIME * 0.009))
+		fbm_cloud(uv + vec2(TIME * 0.008, 0.0), 2),
+		fbm_cloud(uv * 1.15 + vec2(4.2, -TIME * 0.006), 2)
 	);
-	float main_fbm = fbm_cloud(uv + q * 1.35 + vec2(TIME * 0.020, TIME * 0.006));
-	float fine_fbm = fbm_cloud(uv * 2.55 - vec2(TIME * 0.032, -TIME * 0.014));
-	float density_raw = main_fbm * 0.72 + fine_fbm * 0.28;
+	// Low-warp rounded cumulus puff clusters with genuine open sky gaps between individual clouds
+	float macro_island = fbm_cloud(uv * 0.72 + q * 0.28 + vec2(TIME * 0.011, TIME * 0.004), 3);
+	float puff_detail = fbm_cloud(uv * 2.15 - vec2(TIME * 0.016, -TIME * 0.008), 2);
+	float density_raw = macro_island * 0.74 + puff_detail * 0.26;
 
-	// Soft continuous foggy cloud blanket with misty billows and airy breaks
-	float cloud_cover = smoothstep(0.20, 0.78, density_raw + u_storm_strength * 0.14);
-	float billow_shade = clamp(cloud_cover * 0.68 + smoothstep(-6.0, 6.0, v_swell) * 0.32, 0.0, 1.0);
+	float looking_down = smoothstep(-0.22, 0.20, u_cam_pos.y - v_flat_world_pos.y);
+	// Clouds thicken naturally closer to the mountain (more negative Z = deeper into range) while leaving sky gaps out in open air
+	float mountain_prox = smoothstep(-900.0, -5600.0, v_flat_world_pos.z);
+	float lo_below = mix(0.60, 0.44, u_cloud_cover_scale) - mountain_prox * 0.14 - u_layer_frac * 0.02;
+	// Above clouds (Stage IV): lower strata form deep blanket, top stratum breaks into bright floating cloud tops
+	float lo_above = mix(0.28, 0.48, u_layer_frac) - mountain_prox * 0.04;
+	float thresh_lo = mix(lo_below, lo_above, looking_down) - u_storm_strength * 0.10;
+	float cloud_cover = smoothstep(thresh_lo, min(0.88, thresh_lo + mix(0.24, 0.20, looking_down)), density_raw);
+
+	float layer_shade = mix(0.32, 1.0, u_layer_frac);
+	float billow_shade = clamp((cloud_cover * 0.58 + smoothstep(-36.0, 38.0, v_swell) * 0.42) * layer_shade, 0.0, 1.0);
 	vec3 cloud_col = mix(u_cloud_shadow, u_cloud_lit, billow_shade);
 
-	// Soft intersection fade where mountain ridges pierce the cloud sea
+	// Soft intersection fade where mountain terrain pierces each cloud stratum (reverse-Z near=0.05)
 	float terrain_fade = 1.0;
-	float depth_raw = texture(u_depth_tex, SCREEN_UV).r;
-	if (depth_raw > 0.0001) {
-		vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, depth_raw);
-		vec4 view_p = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
-		if (abs(view_p.w) > 0.00001) {
-			float terrain_depth = -view_p.z / view_p.w;
-			float cloud_depth = -VERTEX.z;
-			terrain_fade = smoothstep(0.0, 28.0, terrain_depth - cloud_depth);
+	if (u_cam_pos.y > v_flat_world_pos.y - 240.0) {
+		float depth_raw = texture(u_depth_tex, SCREEN_UV).r;
+		if (depth_raw > 0.000001) {
+			vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, depth_raw);
+			vec4 view_p = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
+			if (abs(view_p.w) > 0.00001) {
+				float terrain_depth = -view_p.z / view_p.w;
+				float cloud_depth = -VERTEX.z;
+				terrain_fade = smoothstep(0.0, 48.0, terrain_depth - cloud_depth);
+			}
 		}
 	}
 
-	float cam_dist = length(v_curve_world_pos - u_cam_pos);
-	float near_fade = smoothstep(22.0, 88.0, cam_dist);
-	float far_fade = smoothstep(u_render_distance * 0.99, u_render_distance * 0.72, cam_dist);
+	vec3 cam_to_frag = v_curve_world_pos - u_cam_pos;
+	float cam_dist = length(cam_to_frag);
+	float near_fade = smoothstep(32.0, 120.0, cam_dist);
+	float far_fade = smoothstep(7600.0, 4400.0, cam_dist);
 
-	// Exponential horizon + peripheral side-mist fog matching mountain terrain shader
-	vec2 frag_to_cam_xz = v_curve_world_pos.xz - u_cam_pos.xz;
-	float horiz_len = length(frag_to_cam_xz);
-	float abs_sin_angle = horiz_len > 0.01 ? abs(dot(frag_to_cam_xz, u_cam_right)) / horiz_len : 0.0;
-	float angle_weight = smoothstep(u_side_fog_start_angle, 0.94, abs_sin_angle);
-	float v_fog_depth = -VERTEX.z;
-	float dist_fade = smoothstep(24.0, 96.0, v_fog_depth);
-	float horiz_fade = smoothstep(42.0, 175.0, horiz_len);
-	float side_boost = angle_weight * angle_weight * dist_fade * horiz_fade * u_side_fog_strength;
-	float eff_depth = v_fog_depth * (1.0 + side_boost * 1.15);
-	float fog_factor = clamp(1.0 - exp(-u_fog_density * u_fog_density * eff_depth * eff_depth), 0.0, 1.0);
+	// Dissolve shallow horizontal edge-on plane bands below clouds so sheets never appear as stacked lines
+	float view_dy = abs(cam_to_frag.y) / max(0.001, cam_dist);
+	float grazing_soften = mix(smoothstep(0.05, 0.27, view_dy), 1.0, looking_down * 0.65);
 
-	ALBEDO = mix(cloud_col, u_fog_color, fog_factor);
+	// Atmospheric perspective + Stage IV above-the-clouds horizon mist
+	float v_fog_depth = max(0.0, -VERTEX.z);
+	float sky_fog_d = u_fog_density * mix(0.10, 0.30, looking_down);
+	float horizon_haze = clamp(1.0 - exp(-sky_fog_d * sky_fog_d * v_fog_depth * v_fog_depth), 0.0, 0.88);
+	float above_sea_mist = looking_down * smoothstep(900.0, 3400.0, cam_dist) * mix(0.62, 0.35, u_layer_frac);
+	float mist_soften = u_mist_blend * smoothstep(1400.0, 4200.0, cam_dist) * 0.38;
+	float cloud_haze = clamp(max(max(horizon_haze, mist_soften), above_sea_mist), 0.0, 0.88);
 
-	// Looking from below (Stages I-III): airy foggy canopy; from above (Stage IV): rich sea of clouds
-	float looking_down = smoothstep(-0.18, 0.18, u_cam_pos.y - v_flat_world_pos.y);
-	float base_opacity = mix(mix(0.16, 0.78, cloud_cover), mix(0.36, 0.92, cloud_cover), looking_down);
-	base_opacity = mix(base_opacity, max(base_opacity, 0.88), fog_factor * 0.75);
-	ALPHA = clamp(base_opacity * terrain_fade * near_fade * far_fade, 0.0, 0.95);
+	ALBEDO = mix(cloud_col, u_fog_color, cloud_haze);
+
+	float layer_opacity_scale = mix(0.72, 0.94, u_layer_frac);
+	float lower_opacity = mix(0.0, mix(0.50, 0.84, clamp(u_cloud_cover_scale + mountain_prox * 0.34, 0.0, 1.0)), cloud_cover);
+	float upper_opacity = mix(mix(0.45, 0.0, u_layer_frac), 0.88, cloud_cover);
+	float base_opacity = mix(lower_opacity, upper_opacity, looking_down) * layer_opacity_scale;
+
+	// When below the clouds, do not render clouds deep inside/behind the mountain, but let them hug & wrap the front flanks
+	float inv_steep = 1.0 / max(0.45, u_steepness);
+	float cy = v_flat_world_pos.y;
+	float mtn_z = -u_b2 * 12.40 * inv_steep - (u_b3 - u_b2) * 2.35 * inv_steep - (min(cy, u_cloud_top) - u_b3) * 1.78 * inv_steep;
+	if (cy > u_cloud_top) {
+		mtn_z -= (cy - u_cloud_top) * 1.38 * inv_steep;
+	}
+	float in_front_of_mtn = smoothstep(mtn_z - 180.0, mtn_z + 110.0, v_flat_world_pos.z);
+	float mtn_occlude = mix(in_front_of_mtn, 1.0, smoothstep(-140.0, 40.0, u_cam_pos.y - u_cloud_top));
+
+	ALPHA = clamp(base_opacity * terrain_fade * near_fade * far_fade * grazing_soften * mtn_occlude, 0.0, 0.88);
 }

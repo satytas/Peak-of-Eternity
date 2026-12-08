@@ -12,6 +12,9 @@ godot/.godot/
 godot/.mono/
 godot/export_presets.cfg
 
-# Private AI context & handoff notes (excluded from GitHub)
+# Private AI dev notes & local agent instructions (backed up in separate private repo, excluded from public GitHub)
+godot/.ai_notes/
 .ai_notes/
-AI_*.md
+**/AGENTS.md
+**/CLAUDE.md
+**/AI_*.md

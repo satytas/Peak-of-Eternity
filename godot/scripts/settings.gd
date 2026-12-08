@@ -2,6 +2,7 @@
 class_name AscentSettings
 extends RefCounted
 
+const BUILD_VERSION: String = "v0.44"
 const SETTINGS_PATH: String = "user://ascent_settings.json"
 const EXPORT_PATH: String = "user://ascent-settings.json"
 
@@ -17,19 +18,25 @@ var fog_density: float = 1.0
 var side_fog_amount: float = 0.35
 var side_fog_pulse: float = 0.45
 var side_fog_start_angle: float = 0.36
-var fov_curve: float = 0.85
+var fov_curve: float = 0.0
 var base_fov: float = 72.0
 
+var stage1_fog_mode: int = 0
+var stage2_fog_mode: int = 0
+
 # Rendering & controls
-var render_distance: float = 850.0
+var render_distance: float = 520.0
 var mouse_sensitivity: float = 1.0
+var vsync_enabled: bool = true
+var terrain_texture_enabled: bool = true
+var hud_style: int = 0
 
 
 class StageBounds:
 	var I: float = 0.0
-	var II: float = 64.0
-	var III: float = 260.0
-	var IV: float = 540.0
+	var II: float = 96.0
+	var III: float = 800.0
+	var IV: float = 1600.0
 
 	func _init(p_ii: float, p_iii: float, p_iv: float) -> void:
 		I = 0.0
@@ -53,6 +60,11 @@ func clone() -> AscentSettings:
 	s.base_fov = base_fov
 	s.render_distance = render_distance
 	s.mouse_sensitivity = mouse_sensitivity
+	s.vsync_enabled = vsync_enabled
+	s.terrain_texture_enabled = terrain_texture_enabled
+	s.stage1_fog_mode = stage1_fog_mode
+	s.stage2_fog_mode = stage2_fog_mode
+	s.hud_style = 0
 	return s
 
 
@@ -66,10 +78,15 @@ func reset_defaults() -> void:
 	side_fog_amount = 0.35
 	side_fog_pulse = 0.45
 	side_fog_start_angle = 0.36
-	fov_curve = 0.85
+	fov_curve = 0.0
 	base_fov = 72.0
-	render_distance = 850.0
+	stage1_fog_mode = 0
+	stage2_fog_mode = 0
+	render_distance = 520.0
 	mouse_sensitivity = 1.0
+	vsync_enabled = true
+	terrain_texture_enabled = true
+	hud_style = 0
 
 
 func is_modified() -> bool:
@@ -83,18 +100,22 @@ func is_modified() -> bool:
 		or not is_equal_approx(side_fog_amount, 0.35)
 		or not is_equal_approx(side_fog_pulse, 0.45)
 		or not is_equal_approx(side_fog_start_angle, 0.36)
-		or not is_equal_approx(fov_curve, 0.85)
+		or not is_equal_approx(fov_curve, 0.0)
 		or not is_equal_approx(base_fov, 72.0)
-		or not is_equal_approx(render_distance, 850.0)
+		or stage1_fog_mode != 0
+		or stage2_fog_mode != 0
+		or not is_equal_approx(render_distance, 520.0)
 		or not is_equal_approx(mouse_sensitivity, 1.0)
+		or vsync_enabled != true
+		or terrain_texture_enabled != true
 	)
 
 
 func get_stage_bounds() -> StageBounds:
 	var s: float = stage_length_scale
-	var ii: float = 64.0
-	var iii: float = roundf(ii + 196.0 * s)
-	var iv: float = roundf(iii + 280.0 * s)
+	var ii: float = 96.0
+	var iii: float = roundf(ii + 704.0 * s)
+	var iv: float = roundf(iii + 800.0 * s)
 	return StageBounds.new(ii, iii, iv)
 
 
@@ -113,6 +134,10 @@ func to_dict() -> Dictionary:
 		"baseFov": base_fov,
 		"renderDistance": render_distance,
 		"mouseSensitivity": mouse_sensitivity,
+		"vsyncEnabled": vsync_enabled,
+		"terrainTextureEnabled": terrain_texture_enabled,
+		"stage1FogMode": stage1_fog_mode,
+		"stage2FogMode": stage2_fog_mode,
 	}
 
 
@@ -147,6 +172,15 @@ func apply_dict(data: Dictionary) -> void:
 		render_distance = float(data["renderDistance"])
 	if data.has("mouseSensitivity"):
 		mouse_sensitivity = float(data["mouseSensitivity"])
+	if data.has("vsyncEnabled"):
+		vsync_enabled = bool(data["vsyncEnabled"])
+	if data.has("terrainTextureEnabled"):
+		terrain_texture_enabled = bool(data["terrainTextureEnabled"])
+	if data.has("stage1FogMode"):
+		stage1_fog_mode = clampi(int(data["stage1FogMode"]), 0, 3)
+	if data.has("stage2FogMode"):
+		stage2_fog_mode = clampi(int(data["stage2FogMode"]), 0, 3)
+	hud_style = 0
 
 
 static func load_from_disk() -> AscentSettings:

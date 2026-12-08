@@ -11,7 +11,9 @@ const PLAYER_RADIUS: float = 0.42
 const EYE_HEIGHT: float = 1.65
 const GRAVITY: float = 22.0
 const JUMP_SPEED: float = 10.8
-const MAX_WALK_NY: float = 0.72
+const MAX_WALK_NY: float = 0.64
+const FLAT_CLIMB_NY: float = 0.86
+const SESSION_PATH: String = "user://ascent_session.json"
 
 var settings: AscentSettings
 var world: MountainWorld
@@ -30,8 +32,16 @@ var yaw: float = 0.0
 var pitch: float = 0.12
 var grounded: bool = true
 var picks_equipped: bool = false
-var stamina: float = 100.0
+var left_stamina: float = 100.0
+var right_stamina: float = 100.0
 var max_stamina: float = 100.0
+var left_swing_cd: float = 0.0
+var right_swing_cd: float = 0.0
+var current_surface_mat: String = "rock"
+var health: float = 100.0
+var max_health: float = 100.0
+var regen_delay: float = 0.0
+var best_elevation: float = 0.0
 var coyote_timer: float = 0.0
 var jump_buffer: float = 0.0
 var step_timer: float = 0.0
@@ -44,6 +54,9 @@ var left_pick := ClimbingGear.PickState.new()
 var right_pick := ClimbingGear.PickState.new()
 var last_climbed_side: String = ""
 var rope := ClimbingGear.RopeState.new()
+var _rope_ctrl := PlayerRopeController.new()
+var _climb_ctrl := PlayerClimbController.new()
+var standing_on_obstacle: bool = false
 
 var storm_phase: String = "calm"
 var storm_timer: float = 38.0
@@ -53,19 +66,36 @@ var storm_dir_z: float = 0.0
 
 var dev_active: bool = false
 var dev_fly: bool = false
+var dev_force_storm: bool = false
 var dev_speed_idx: int = 0
 var dev_speeds: Array[float] = [1.0, 4.0, 12.0]
 
 var is_active: bool = false
+var has_started: bool = false
 var settings_open: bool = false
 
 var current_stage_idx: int = -1
 var last_in_range: bool = false
+var last_aim_anchor: bool = false
 var hud_accum: float = 0.0
 var time_sec: float = 0.0
 
 var _rebuild_timer: Timer
 var _rng := RandomNumberGenerator.new()
+
+var rover: RoverVehicle
+var in_car: bool = false
+var _car_mouse_timer: float = 0.0
+var _car_thrust_pressed: bool = false
+var _car_spike_just_pressed: bool = false
+var _car_fov_delta: float = 0.0
+var _player_speed_mps: float = 0.0
+var _prev_px: float = 0.0
+var _prev_py: float = 0.0
+var _prev_pz: float = 0.0
+var _bird_chirp_timer: float = 1.8
+var _session_save_accum: float = 0.0
+var _session_loaded: bool = false
 
 
 static func ensure_input_map() -> void:
@@ -78,6 +108,8 @@ static func ensure_input_map() -> void:
 	_bind_keys("jump", [KEY_SPACE])
 	_bind_keys("sprint", [KEY_SHIFT])
 	_bind_keys("crouch", [KEY_C, KEY_CTRL])
+	_bind_keys("toggle_car", [KEY_E])
+	_bind_keys("toggle_headlights", [KEY_Z])
 	_bind_keys("toggle_picks", [KEY_Q])
 	_bind_keys("use_rope", [KEY_R])
 	_bind_keys("toggle_settings", [KEY_TAB, KEY_O])
@@ -85,9 +117,12 @@ static func ensure_input_map() -> void:
 	_bind_keys("toggle_dev", [KEY_G])
 	_bind_keys("toggle_fly", [KEY_F])
 	_bind_keys("cycle_speed", [KEY_V])
+	_bind_keys("trigger_storm", [KEY_T])
 	_bind_keys("toggle_fullscreen", [KEY_F11])
 	_bind_mouse("climb_left", MOUSE_BUTTON_LEFT)
 	_bind_mouse("climb_right", MOUSE_BUTTON_RIGHT)
+	_bind_mouse("rope_tighten", MOUSE_BUTTON_WHEEL_DOWN)
+	_bind_mouse("rope_loosen", MOUSE_BUTTON_WHEEL_UP)
 
 
 static func _bind_keys(action_name: String, keys: Array[Key]) -> void:
@@ -130,12 +165,17 @@ func setup(
 		camera.name = "Camera3D"
 		add_child(camera)
 	camera.fov = settings.base_fov
-	camera.near = 0.12
-	camera.far = settings.render_distance
+	camera.near = 0.05
+	camera.far = maxf(14000.0, settings.render_distance * 2.5)
 	camera.rotation_order = EULER_ORDER_YXZ
 	camera.current = true
 
 	gear.setup(camera)
+
+	rover = RoverVehicle.new()
+	rover.name = "RoverVehicle"
+	world.add_child(rover)
+	rover.setup(world)
 
 	_rebuild_timer = Timer.new()
 	_rebuild_timer.wait_time = 0.12
@@ -143,16 +183,154 @@ func setup(
 	_rebuild_timer.timeout.connect(_on_rebuild_timeout)
 	add_child(_rebuild_timer)
 
-	px = 0.0
-	pz = world.get_mountain_z_at(px, 4.0) + 3.0
-	var start_ground: Dictionary = world.query_ground_at(px, 8.0, pz)
-	var gy: float = float(start_ground["y"])
-	py = gy if gy > -INF else 3.5
-	peak_air_y = py
+	if not _load_session():
+		px = 0.0
+		pz = world.get_mountain_z_at(px, 4.0) + 3.0
+		var start_ground: Dictionary = world.query_ground_at(px, 8.0, pz)
+		var gy: float = float(start_ground["y"])
+		py = gy if gy > -INF else 3.5
+		peak_air_y = py
+	_climb_ctrl.reset(py)
+	_prev_px = px
+	_prev_py = py
+	_prev_pz = pz
+	_player_speed_mps = 0.0
 
-	world.update_streaming_chunks(px, py, true)
+	world.update_streaming_chunks(px, py, true, 16)
 	_sync_camera_transform()
 	_emit_hud_immediate()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+		save_session()
+
+
+func _exit_tree() -> void:
+	save_session()
+
+
+func _compute_stage_pos_meta(elev_y: float, b: AscentSettings.StageBounds) -> Dictionary:
+	if elev_y < b.II:
+		return {"idx": 0, "prog": clampf(elev_y / maxf(1.0, b.II), 0.0, 1.0)}
+	elif elev_y < b.III:
+		return {"idx": 1, "prog": clampf((elev_y - b.II) / maxf(1.0, b.III - b.II), 0.0, 1.0)}
+	elif elev_y < b.IV:
+		return {"idx": 2, "prog": clampf((elev_y - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)}
+	else:
+		return {"idx": 3, "prog": maxf(0.0, (elev_y - b.IV) / 400.0)}
+
+
+func save_session() -> void:
+	if world == null or settings == null:
+		return
+	var b: AscentSettings.StageBounds = world.get_bounds()
+	var sm: Dictionary = _compute_stage_pos_meta(py, b)
+	var data: Dictionary = {
+		"version": 1,
+		"px": px,
+		"py": py,
+		"pz": pz,
+		"yaw": yaw,
+		"pitch": pitch,
+		"best_elevation": best_elevation,
+		"stage_idx": int(sm["idx"]),
+		"stage_progress": float(sm["prog"]),
+		"in_car": in_car,
+		"dev_active": dev_active,
+		"dev_fly": dev_fly,
+		"dev_speed_idx": dev_speed_idx,
+		"rover_spawned": rover != null and rover.visible,
+		"rover_x": rover.pos.x if rover != null else 0.0,
+		"rover_y": rover.pos.y if rover != null else 0.0,
+		"rover_z": rover.pos.z if rover != null else 0.0,
+		"rover_yaw": rover.car_yaw if rover != null else 0.0,
+		"rover_headlights": rover.headlights_on if rover != null else false,
+		"rover_spikes": rover.spikes_deployed if rover != null else false,
+	}
+	var f := FileAccess.open(SESSION_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(data, "\t"))
+		f.close()
+
+
+func _load_session() -> bool:
+	if not FileAccess.file_exists(SESSION_PATH):
+		return false
+	var f := FileAccess.open(SESSION_PATH, FileAccess.READ)
+	if f == null:
+		return false
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return false
+	var d: Dictionary = parsed as Dictionary
+	var b: AscentSettings.StageBounds = world.get_bounds()
+
+	px = float(d.get("px", 0.0))
+	var saved_py: float = float(d.get("py", 3.5))
+	var saved_pz: float = float(d.get("pz", 0.0))
+	var saved_stage_idx: int = int(d.get("stage_idx", -1))
+	var saved_prog: float = float(d.get("stage_progress", 0.0))
+
+	# Preserve the exact stage the player logged off in even if stage lengths changed in an update!
+	var cur_meta: Dictionary = _compute_stage_pos_meta(saved_py, b)
+	var stage_remapped: bool = false
+	if saved_stage_idx >= 0 and int(cur_meta["idx"]) != saved_stage_idx:
+		stage_remapped = true
+		match saved_stage_idx:
+			0:
+				py = clampf(saved_prog * b.II, 3.5, b.II - 4.0)
+			1:
+				py = b.II + clampf(saved_prog, 0.02, 0.98) * (b.III - b.II)
+			2:
+				py = b.III + clampf(saved_prog, 0.02, 0.98) * (b.IV - b.III)
+			_:
+				py = b.IV + maxf(12.0, saved_prog * 400.0)
+	else:
+		py = saved_py
+
+	yaw = float(d.get("yaw", 0.0))
+	pitch = clampf(float(d.get("pitch", 0.12)), -1.45, 1.45)
+	best_elevation = maxf(float(d.get("best_elevation", py)), py)
+	dev_active = bool(d.get("dev_active", false))
+	dev_fly = bool(d.get("dev_fly", false))
+	dev_speed_idx = clampi(int(d.get("dev_speed_idx", 0)), 0, dev_speeds.size() - 1)
+
+	var surf_z: float = world.get_mountain_z_at(px, py)
+	if stage_remapped or is_nan(saved_pz) or saved_pz < surf_z + 1.2 or absf(saved_pz - surf_z) > 120.0:
+		pz = surf_z + 3.0
+		if not (dev_active and dev_fly):
+			var gh: Dictionary = world.query_ground_at(px, py + 8.0, pz)
+			var gy: float = float(gh["y"])
+			if gy > -INF:
+				py = gy + 0.35
+	else:
+		pz = maxf(saved_pz, surf_z + 1.2)
+		if not (dev_active and dev_fly):
+			var gh2: Dictionary = world.query_ground_at(px, py + 4.0, pz)
+			var gy2: float = float(gh2["y"])
+			if gy2 > -INF and absf(gy2 - py) < 6.0:
+				py = maxf(py, gy2 + 0.15)
+
+	peak_air_y = py
+	var want_in_car: bool = bool(d.get("in_car", false))
+	var want_rover: bool = bool(d.get("rover_spawned", false)) or want_in_car
+	if want_rover and rover != null:
+		var rx: float = px if (want_in_car or stage_remapped) else float(d.get("rover_x", px))
+		var ry: float = py if (want_in_car or stage_remapped) else float(d.get("rover_y", py))
+		var r_surf_z: float = world.get_mountain_z_at(rx, ry)
+		var rz: float = (pz if (want_in_car or stage_remapped) else maxf(float(d.get("rover_z", r_surf_z + 2.5)), r_surf_z + 1.5))
+		var ryaw: float = float(d.get("rover_yaw", yaw))
+		rover.warp_to(rx, ry, rz, ryaw)
+		rover.headlights_on = bool(d.get("rover_headlights", false))
+		rover.spikes_deployed = bool(d.get("rover_spikes", false))
+		in_car = want_in_car
+		if in_car:
+			rover.ignition_timer = 0.0
+
+	_session_loaded = true
+	return true
 
 
 func update_settings(next: AscentSettings) -> void:
@@ -164,9 +342,15 @@ func update_settings(next: AscentSettings) -> void:
 		or not is_equal_approx(next.stage_length_scale, settings.stage_length_scale)
 	)
 	var render_dist_changed: bool = not is_equal_approx(next.render_distance, settings.render_distance)
+	var vsync_changed: bool = next.vsync_enabled != settings.vsync_enabled
 
 	settings = next.clone()
 	settings.save_to_disk()
+
+	if vsync_changed:
+		DisplayServer.window_set_vsync_mode(
+			DisplayServer.VSYNC_ENABLED if settings.vsync_enabled else DisplayServer.VSYNC_DISABLED
+		)
 
 	if terrain_changed:
 		world.update_settings(settings, false, px, py)
@@ -193,10 +377,13 @@ func _on_rebuild_timeout() -> void:
 			vy = 0.0
 			grounded = true
 			peak_air_y = py
+		if in_car and rover != null:
+			rover.warp_to(px, py, pz, rover.car_yaw)
 
 
 func start_game() -> void:
 	settings_open = false
+	has_started = true
 	is_active = true
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	_emit_hud_immediate()
@@ -204,10 +391,14 @@ func start_game() -> void:
 
 func pause_game() -> void:
 	is_active = false
+	_car_thrust_pressed = false
 	left_pick.held = false
 	left_pick.planted = false
 	right_pick.held = false
 	right_pick.planted = false
+	if audio != null:
+		audio.update_car_engine(false, 0.0, 0.0, false, false)
+	save_session()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_emit_hud_immediate()
 
@@ -216,30 +407,186 @@ func set_settings_open(open: bool) -> void:
 	settings_open = open
 	if open:
 		pause_game()
+	elif has_started:
+		start_game()
 	else:
 		_emit_hud_immediate()
 
 
+func toggle_test_storm() -> void:
+	var any_wind: bool = dev_force_storm or storm_phase == "storm" or storm_phase == "warning" or storm_strength > 0.15
+	if any_wind:
+		dev_force_storm = false
+		storm_phase = "calm"
+		storm_strength = 0.0
+		storm_timer = 48.0
+		badge_triggered.emit("Wind Gale: OFF")
+	else:
+		dev_force_storm = true
+		storm_dir_x = -1.0 if storm_dir_x > 0.0 else 1.0
+		storm_dir_z = 0.22
+		storm_phase = "storm"
+		storm_strength = 1.0
+		storm_timer = 99.0
+		audio.play_storm_beacon()
+		badge_triggered.emit("Test Wind Gale: ON (Press T to Stop)")
+	audio.update_wind(maxf(0.0, py), storm_phase, storm_timer, storm_strength)
+	_emit_hud_immediate()
+
+
+func toggle_chunk_debug() -> void:
+	var next_vis: bool = not world.chunk_debug_visible
+	world.set_chunk_debug_visible(next_vis, px, py)
+	badge_triggered.emit("Chunk Grid: ON (80m Chunks + Stage Lines)" if next_vis else "Chunk Grid: OFF")
+	_emit_hud_immediate()
+
+
+func cycle_current_stage_fog() -> void:
+	var elev: float = maxf(0.0, py)
+	var b: AscentSettings.StageBounds = world.get_bounds()
+	var s1_names: Array[String] = ["30% Fog", "20% Fog", "40% Fog", "OFF"]
+	var s2_names: Array[String] = ["30% Fog", "25% Fog", "40% Fog", "OFF"]
+	if elev < b.II:
+		settings.stage1_fog_mode = (settings.stage1_fog_mode + 1) % 4
+		settings.save_to_disk()
+		world.update_settings(settings, false, px, py)
+		badge_triggered.emit("Stage I Fog: %s" % s1_names[settings.stage1_fog_mode])
+	elif elev < b.III:
+		settings.stage2_fog_mode = (settings.stage2_fog_mode + 1) % 4
+		settings.save_to_disk()
+		world.update_settings(settings, false, px, py)
+		badge_triggered.emit("Stage II Fog: %s" % s2_names[settings.stage2_fog_mode])
+	else:
+		badge_triggered.emit("Stage III–IV has 0% Fog (Uses Sea of Clouds)")
+	_emit_hud_immediate()
+
+
 func warp_to_stage(stage_num: int) -> void:
 	var b: AscentSettings.StageBounds = world.get_bounds()
-	var target_ys: Array[float] = [4.0, b.II + 8.0, b.III + 12.0, b.IV + 12.0]
+	var target_ys: Array[float] = [4.0, b.II + 12.0, b.III + 12.0, b.IV + 12.0]
 	var wy: float = target_ys[clampi(stage_num - 1, 0, target_ys.size() - 1)]
 	var wz: float = world.get_mountain_z_at(px, wy) + 3.0
 	var g_hit: Dictionary = world.query_ground_at(px, wy + 5.0, wz)
 	var gy: float = float(g_hit["y"])
 	py = gy + 0.5 if gy > -INF else wy + 1.5
 	pz = wz
+	_prev_px = px
+	_prev_py = py
+	_prev_pz = pz
+	_player_speed_mps = 0.0
 	vx = 0.0
 	vy = 0.0
 	vz = 0.0
-	stamina = max_stamina
+	stamina_reset()
+	health = max_health
+	regen_delay = 0.0
 	peak_air_y = py
 	left_pick.planted = false
 	right_pick.planted = false
-	rope.active = false
-	gear.piton_mesh.visible = false
-	gear.rope_mesh_inst.visible = false
-	world.update_streaming_chunks(px, py, true)
+	_climb_ctrl.reset(py)
+	_rope_ctrl.reset_rope_state(rope, gear)
+	if in_car and rover != null:
+		rover.warp_to(px, py, pz, yaw)
+	world.update_streaming_chunks(px, py, true, 16)
+	save_session()
+	_emit_hud_immediate()
+
+
+func toggle_car(from_ui: bool = false) -> void:
+	if rover == null:
+		return
+	if in_car:
+		var exit_p: Vector3 = rover.find_safe_exit_position()
+		px = exit_p.x
+		py = exit_p.y
+		pz = exit_p.z
+		_prev_px = px
+		_prev_py = py
+		_prev_pz = pz
+		_player_speed_mps = 0.0
+		vx = 0.0
+		vy = 0.0
+		vz = 0.0
+		grounded = true
+		peak_air_y = py
+		in_car = false
+		rover.occupied = false
+		_car_thrust_pressed = false
+		_car_spike_just_pressed = false
+		_car_fov_delta = 0.0
+		pitch = clampf(pitch, -1.25, 1.25)
+		audio.update_car_engine(false, 0.0, 0.0, false, false)
+		audio.play_car_latch(false)
+		badge_triggered.emit("Exited Snow Crawler (Press E Near Crawler to Re-Enter)")
+	else:
+		if dev_fly:
+			dev_fly = false
+		if picks_equipped:
+			_toggle_picks(0)
+		left_pick.held = false
+		left_pick.planted = false
+		right_pick.held = false
+		right_pick.planted = false
+		if rope.active or rope.planting:
+			_rope_ctrl.reset_rope_state(rope, gear)
+		var dist_to_rover: float = Vector3(px - rover.pos.x, py - rover.pos.y, pz - rover.pos.z).length()
+		if not rover.deployed or dist_to_rover > 9.0:
+			rover.spawn_at_player(px, py, pz, yaw)
+			badge_triggered.emit("Snow Crawler Deployed! Shift: Boost · Space: Float · Hold R: Spikes · L: Lights")
+		else:
+			badge_triggered.emit("Entered Snow Crawler · Shift: Boost · Space: Float · Hold R: Spikes · L: Lights · E: Exit")
+		in_car = true
+		rover.occupied = true
+		yaw = rover.car_yaw
+		pitch = -0.05
+		_car_mouse_timer = 0.0
+		_car_spike_just_pressed = false
+		audio.play_car_latch(true)
+		rover.start_ignition(audio)
+	if from_ui:
+		start_game()
+	else:
+		_emit_hud_immediate()
+
+
+func stamina_reset() -> void:
+	left_stamina = max_stamina
+	right_stamina = max_stamina
+	left_swing_cd = 0.0
+	right_swing_cd = 0.0
+
+
+func _respawn_at_base() -> void:
+	if in_car and rover != null:
+		in_car = false
+		rover.occupied = false
+		audio.update_car_engine(false, 0.0, 0.0, false, false)
+	px = 0.0
+	pz = world.get_mountain_z_at(px, 4.0) + 3.0
+	var start_ground: Dictionary = world.query_ground_at(px, 8.0, pz)
+	var gy: float = float(start_ground["y"])
+	py = gy if gy > -INF else 3.5
+	_prev_px = px
+	_prev_py = py
+	_prev_pz = pz
+	_player_speed_mps = 0.0
+	vx = 0.0
+	vy = 0.0
+	vz = 0.0
+	health = max_health
+	stamina_reset()
+	regen_delay = 0.0
+	peak_air_y = py
+	grounded = true
+	left_pick.held = false
+	left_pick.planted = false
+	right_pick.held = false
+	right_pick.planted = false
+	_climb_ctrl.reset(py)
+	_rope_ctrl.reset_rope_state(rope, gear)
+	world.update_streaming_chunks(px, py, true, 16)
+	save_session()
+	badge_triggered.emit("Critical Fall — Returned to Timberline Base (Best: %.1f m)" % best_elevation)
 	_emit_hud_immediate()
 
 
@@ -258,107 +605,50 @@ func _toggle_picks(force_state: int = -1) -> void:
 		left_pick.planted = false
 		right_pick.held = false
 		right_pick.planted = false
+		_climb_ctrl.climb_lift_goal_y = minf(_climb_ctrl.climb_lift_goal_y, py)
+		vy = minf(vy, 0.0)
 	badge_triggered.emit("Ice Picks Drawn (Alternate LMB / RMB to Climb)" if picks_equipped else "Ice Picks Sheathed")
 
 
 func _try_plant_pick(side_name: String, pick_obj: ClimbingGear.PickState, other_pick: ClimbingGear.PickState) -> void:
-	if stamina <= 4.0:
-		return
-	var hit: Dictionary = world.raycast_mountain_surface(camera, px, py, 3.4)
-	pick_obj.swing = 1.0
-
-	if hit.is_empty():
-		audio.play_sound(240.0, 120.0, 0.06, 0.03)
-		return
-
-	if not picks_equipped:
-		_toggle_picks(1)
-
-	var pos: Vector3 = hit["pos"]
-	var norm: Vector3 = hit["normal"]
-	var is_falling_catch: bool = not grounded and vy < -2.5
-	var can_climb_same_hand: bool = (
-		grounded
-		or other_pick.planted
-		or rope.active
-		or is_falling_catch
-		or last_climbed_side != side_name
+	var cd: float = left_swing_cd if side_name == "left" else right_swing_cd
+	var arm_stam: float = left_stamina if side_name == "left" else right_stamina
+	var other_stam: float = right_stamina if side_name == "left" else left_stamina
+	var res: Dictionary = _climb_ctrl.try_plant_pick(
+		side_name, pick_obj, other_pick, cd, arm_stam, other_stam,
+		picks_equipped, grounded, vy, py, px, pitch, rope,
+		last_climbed_side, dev_active, world, camera, gear, audio
 	)
-
-	if not can_climb_same_hand and pos.y > py + 0.6:
-		badge_triggered.emit("Alternate Left & Right Ice Picks to Climb Higher!")
-		audio.play_sound(180.0, 110.0, 0.08, 0.04)
-		return
-
-	pick_obj.planted = true
-	pick_obj.x = pos.x
-	pick_obj.y = pos.y
-	pick_obj.z = pos.z
-	pick_obj.nx = norm.x
-	pick_obj.ny = norm.y
-	pick_obj.nz = norm.z
-	last_climbed_side = side_name
-	stamina = maxf(0.0, stamina - 5.5)
-	pitch_punch = -0.045
-
-	var on_ice: bool = world.get_ice_factor_at(pos.x, pos.y) > 0.4
-	audio.play_pick_strike(on_ice)
-	gear.spawn_pick_chips(pos, norm, on_ice)
-
-
-func _handle_rope_action() -> void:
-	var now_ms: int = Time.get_ticks_msec()
-	var double_tap: bool = (now_ms - rope.last_r_ms) < 420
-	rope.last_r_ms = now_ms
-
-	if not rope.active:
-		var hit: Dictionary = world.raycast_mountain_surface(camera, px, py, 3.6)
-		if hit.is_empty():
-			badge_triggered.emit("Look at Rock Within 3.5m to Drive Rope Piton (R)")
-			return
-		var pos: Vector3 = hit["pos"]
-		var norm: Vector3 = hit["normal"]
-		rope.active = true
-		rope.ax = pos.x + norm.x * 0.08
-		rope.ay = pos.y + norm.y * 0.08
-		rope.az = pos.z + norm.z * 0.08
-		rope.nx = norm.x
-		rope.ny = norm.y
-		rope.nz = norm.z
-
-		var anchor_pos := Vector3(rope.ax, rope.ay, rope.az)
-		var target_pos := Vector3(rope.ax + rope.nx, rope.ay + rope.ny, rope.az + rope.nz)
-		var up_vec := Vector3.FORWARD if absf(rope.ny) > 0.98 else Vector3.UP
-		gear.piton_mesh.look_at_from_position(anchor_pos, target_pos, up_vec)
-		gear.piton_mesh.visible = true
-		gear.rope_mesh_inst.visible = true
-
-		audio.play_sound(520.0, 140.0, 0.22, 0.11, "triangle")
-		gear.spawn_pick_chips(pos, norm, false)
-		badge_triggered.emit("Rope Piton Anchored! Climb up to 14m, Rest to Regain Stamina")
+	if bool(res["need_equip"]) and not picks_equipped:
+		_toggle_picks(1)
+	if side_name == "left":
+		left_swing_cd = float(res["swing_cd"])
+		left_stamina = clampf(float(res["arm_stam"]), 0.0, max_stamina)
 	else:
-		var d_piton: float = Vector3(px - rope.ax, py + 1.0 - rope.ay, pz - rope.az).length()
-		var cur_g: Dictionary = world.query_ground_at(px, py, pz)
-		var safe_ground: bool = grounded and float(cur_g["ny"]) >= MAX_WALK_NY
-
-		if safe_ground or d_piton < 4.2 or double_tap:
-			rope.active = false
-			gear.piton_mesh.visible = false
-			gear.rope_mesh_inst.visible = false
-			audio.play_sound(240.0, 420.0, 0.12, 0.06)
-			badge_triggered.emit("Rope & Piton Retrieved")
-		else:
-			badge_triggered.emit("Reach Solid Ground to Reel In Rope (or Double-Tap R)")
+		right_swing_cd = float(res["swing_cd"])
+		right_stamina = clampf(float(res["arm_stam"]), 0.0, max_stamina)
+	if bool(res["planted_ok"]):
+		last_climbed_side = str(res["last_climbed_side"])
+		var s_mat: String = str(res["surface_mat"])
+		if not s_mat.is_empty():
+			current_surface_mat = s_mat
+	var pp: float = float(res["pitch_punch"])
+	if pp != 0.0:
+		pitch_punch = pp
+	var b_msg: String = str(res["badge"])
+	if not b_msg.is_empty():
+		badge_triggered.emit(b_msg)
 
 
 func _input(event: InputEvent) -> void:
-	# Native Godot mouse look (direct raw relative motion when captured)
 	if event is InputEventMouseMotion:
 		if is_active and not settings_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var mm := event as InputEventMouseMotion
 			var sens: float = 0.0022 * settings.mouse_sensitivity
 			yaw -= mm.relative.x * sens
 			pitch = clampf(pitch - mm.relative.y * sens, -1.48, 1.48)
+			if in_car:
+				_car_mouse_timer = 0.90
 		return
 
 	if event.is_action_pressed("toggle_fullscreen"):
@@ -390,7 +680,7 @@ func _input(event: InputEvent) -> void:
 		return
 
 	if not is_active:
-		if event.is_action_pressed("jump") or event.is_action_pressed("ui_accept"):
+		if event.is_action_pressed("jump") or event.is_action_pressed("ui_accept") or (has_started and event.is_action_pressed("ui_cancel")):
 			get_viewport().set_input_as_handled()
 			start_game()
 		return
@@ -405,14 +695,59 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not is_active or settings_open:
 		return
 
-	if event.is_action_pressed("jump"):
-		jump_buffer = 0.15
-	elif event.is_action_pressed("toggle_picks"):
+	if event.is_action_pressed("toggle_car"):
+		toggle_car()
+		return
+	elif in_car and rover != null and event.is_action_pressed("toggle_headlights"):
+		var hl_on: bool = rover.toggle_headlights(audio)
+		badge_triggered.emit("Crawler Headlights: ON" if hl_on else "Crawler Headlights: OFF")
+		_emit_hud_immediate()
+		return
+	elif event.is_action_pressed("jump"):
+		if in_car:
+			_car_thrust_pressed = true
+		else:
+			jump_buffer = 0.15
+	elif not in_car and event.is_action_pressed("toggle_picks"):
 		_toggle_picks()
 	elif event.is_action_pressed("use_rope"):
-		_handle_rope_action()
+		if in_car and rover != null:
+			_car_spike_just_pressed = true
+		else:
+			var r_act: Dictionary = _rope_ctrl.handle_rope_action(
+				rope, camera, world, gear, audio, px, py, pz,
+				grounded, standing_on_obstacle, storm_strength, storm_dir_x, storm_dir_z
+			)
+			if float(r_act["pitch_punch"]) != 0.0:
+				pitch_punch = float(r_act["pitch_punch"])
+			if not str(r_act["badge"]).is_empty():
+				badge_triggered.emit(str(r_act["badge"]))
+	elif event.is_action_pressed("rope_tighten") and rope.active:
+		var r_tight: Dictionary = _rope_ctrl.handle_scroll_tighten(
+			rope, gear, audio, px, py, pz, grounded, dev_active, storm_strength, storm_dir_x, storm_dir_z
+		)
+		if float(r_tight["pitch_punch"]) != 0.0:
+			pitch_punch = float(r_tight["pitch_punch"])
+		var s_drain: float = float(r_tight["stam_drain"])
+		if s_drain > 0.0:
+			left_stamina = maxf(0.0, left_stamina - s_drain)
+			right_stamina = maxf(0.0, right_stamina - s_drain)
+		if not str(r_tight["badge"]).is_empty():
+			badge_triggered.emit(str(r_tight["badge"]))
+	elif event.is_action_pressed("rope_loosen") and rope.active:
+		_rope_ctrl.handle_scroll_loosen(rope, audio, px, py, pz, yaw)
+	elif event.is_action_pressed("trigger_storm"):
+		toggle_test_storm()
 	elif event.is_action_pressed("toggle_dev"):
 		dev_active = not dev_active
+		if dev_active:
+			health = max_health
+			regen_delay = 0.0
+			left_stamina = max_stamina
+			right_stamina = max_stamina
+			badge_triggered.emit("Dev Mode: ON (God Mode + Inf Stamina)")
+		else:
+			badge_triggered.emit("Dev Mode: OFF")
 		_emit_hud_immediate()
 	elif dev_active:
 		if event.is_action_pressed("toggle_fly"):
@@ -440,37 +775,74 @@ func _unhandled_input(event: InputEvent) -> void:
 		if kev.pressed and not kev.echo and kev.physical_keycode == KEY_1:
 			_toggle_picks()
 
-	if event.is_action_pressed("climb_left"):
+	if not in_car and event.is_action_pressed("climb_left"):
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			return
 		left_pick.held = true
 		_try_plant_pick("left", left_pick, right_pick)
 	elif event.is_action_released("climb_left"):
-		left_pick.held = false
-		left_pick.planted = false
-	elif event.is_action_pressed("climb_right"):
+		vy = _climb_ctrl.release_pick(left_pick, right_pick, right_stamina, py, vy)
+	elif not in_car and event.is_action_pressed("climb_right"):
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			return
 		right_pick.held = true
 		_try_plant_pick("right", right_pick, left_pick)
 	elif event.is_action_released("climb_right"):
-		right_pick.held = false
-		right_pick.planted = false
+		vy = _climb_ctrl.release_pick(right_pick, left_pick, left_stamina, py, vy)
+
+
+func _step_storm(dt: float, elev: float, b: AscentSettings.StageBounds) -> void:
+	if dev_force_storm and not (dev_active and dev_fly):
+		storm_phase = "storm"
+		storm_timer = 99.0
+		storm_strength += (1.0 - storm_strength) * minf(1.0, 4.0 * dt)
+	elif elev > b.III + 8.0 and not (dev_active and dev_fly):
+		storm_timer -= dt
+		if storm_phase == "calm" and storm_timer <= 0.0:
+			storm_phase = "warning"
+			storm_timer = 10.0
+			storm_dir_x = 1.0 if _rng.randf() < 0.5 else -1.0
+			storm_dir_z = 0.18
+			audio.play_storm_beacon()
+		elif storm_phase == "warning" and storm_timer <= 0.0:
+			storm_phase = "storm"
+			storm_timer = 12.0
+		elif storm_phase == "storm" and storm_timer <= 0.0:
+			storm_phase = "calm"
+			storm_timer = 36.0 + _rng.randf() * 12.0
+
+		var target_str: float = 0.0
+		if storm_phase == "storm":
+			target_str = 1.0
+		elif storm_phase == "warning":
+			target_str = AscentMath.smoothstep_val(10.0, 0.0, storm_timer) * 0.3
+		storm_strength += (target_str - storm_strength) * minf(1.0, 2.0 * dt)
+	else:
+		storm_phase = "calm"
+		storm_strength += (0.0 - storm_strength) * minf(1.0, 3.5 * dt)
 
 
 func _process(delta: float) -> void:
 	var dt: float = minf(0.05, delta)
 	time_sec += dt
 	hud_accum += dt
+	left_swing_cd = maxf(0.0, left_swing_cd - dt)
+	right_swing_cd = maxf(0.0, right_swing_cd - dt)
 
 	var b: AscentSettings.StageBounds = world.get_bounds()
 	var elev: float = maxf(0.0, py)
 	var in_range: bool = false
+	var aim_anchor: bool = false
 	var shelter_text: String = ""
 	var rope_text: String = ""
 	var climb_prompt_text: String = ""
+
+	_climb_ctrl.begin_frame()
+	_prev_px = px
+	_prev_py = py
+	_prev_pz = pz
 
 	if is_active and not settings_open:
 		var key_turn_speed: float = 1.9
@@ -489,35 +861,69 @@ func _process(delta: float) -> void:
 		var rz: float = -sin(yaw)
 		var speed_mult: float = dev_speeds[dev_speed_idx] if dev_active else 1.0
 
-		if elev > b.III + 8.0 and not (dev_active and dev_fly):
-			storm_timer -= dt
-			if storm_phase == "calm" and storm_timer <= 0.0:
-				storm_phase = "warning"
-				storm_timer = 10.0
-				storm_dir_x = 1.0 if _rng.randf() < 0.5 else -1.0
-				storm_dir_z = 0.18
-				audio.play_sound(160.0, 290.0, 2.8, 0.08, "sine")
-			elif storm_phase == "warning" and storm_timer <= 0.0:
-				storm_phase = "storm"
-				storm_timer = 12.0
-			elif storm_phase == "storm" and storm_timer <= 0.0:
-				storm_phase = "calm"
-				storm_timer = 36.0 + _rng.randf() * 12.0
+		_step_storm(dt, elev, b)
 
-			var target_str: float = 0.0
-			if storm_phase == "storm":
-				target_str = 1.0
-			elif storm_phase == "warning":
-				target_str = AscentMath.smoothstep_val(10.0, 0.0, storm_timer) * 0.3
-			storm_strength += (target_str - storm_strength) * minf(1.0, 2.0 * dt)
-		else:
-			storm_phase = "calm"
-			storm_strength = 0.0
+		var r_step: Dictionary = _rope_ctrl.step_rope_timers(
+			dt, rope, gear, world, audio, px, py, pz, storm_strength, storm_dir_x, storm_dir_z
+		)
+		if float(r_step["pitch_punch"]) != 0.0:
+			pitch_punch = float(r_step["pitch_punch"])
+		if not str(r_step["badge"]).is_empty():
+			badge_triggered.emit(str(r_step["badge"]))
 
-		var aim_hit: Dictionary = {} if (dev_active and dev_fly) else world.raycast_mountain_surface(camera, px, py, 3.4)
+		if regen_delay > 0.0:
+			regen_delay = maxf(0.0, regen_delay - dt)
+		elif health < max_health:
+			health = minf(max_health, health + 8.5 * dt)
+
+		var mouse_decay: float = 2.2 * dt if (in_car and (absf(fwd) > 0.05 or absf(str_dir) > 0.05)) else dt
+		_car_mouse_timer = maxf(0.0, _car_mouse_timer - mouse_decay)
+
+		var aim_hit: Dictionary = {} if (in_car or (dev_active and dev_fly)) else world.raycast_mountain_surface(camera, px, py, 3.6)
+		var aim_anchor_dict: Dictionary = {} if (in_car or (dev_active and dev_fly)) else world.find_aimed_anchor(camera, px, py, 4.2)
+		var soil_anchor_hit: Dictionary = {} if (in_car or (dev_active and dev_fly) or rope.active or not aim_anchor_dict.is_empty()) else world.raycast_mountain_surface(camera, px, py, 4.6)
+		var free_soil_aimed: bool = _rope_ctrl.is_free_soil_anchor(soil_anchor_hit, b, py, world)
 		in_range = not aim_hit.is_empty()
+		aim_anchor = (not aim_anchor_dict.is_empty()) or (not rope.active and free_soil_aimed)
 
-		if dev_active and dev_fly:
+		if in_car and rover != null:
+			var sp_ev: String = rover.update_spike_input(dt, Input.is_action_pressed("use_rope"), _car_spike_just_pressed, audio)
+			_car_spike_just_pressed = false
+			if sp_ev == "deployed":
+				badge_triggered.emit("Ground Spikes Snapped Into Terrain (Press R or Space to Release)")
+			elif sp_ev == "retracted":
+				badge_triggered.emit("Ground Spikes Popped Free")
+
+			var night_factor: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
+			rover.step_car(
+				dt, time_sec, fwd, str_dir, Input.is_action_pressed("sprint"),
+				_car_thrust_pressed, Input.is_action_pressed("jump"), dev_active,
+				storm_strength, storm_dir_x, storm_dir_z, world, audio, night_factor
+			)
+			_car_thrust_pressed = false
+			px = rover.pos.x
+			py = rover.pos.y
+			pz = rover.pos.z
+			vx = rover.vel.x
+			vy = rover.vel.y
+			vz = rover.vel.z
+			grounded = rover.grounded
+			current_surface_mat = rover.surface_mat
+			peak_air_y = py
+			elev = maxf(0.0, py)
+			left_stamina = minf(max_stamina, left_stamina + 35.0 * dt)
+			right_stamina = minf(max_stamina, right_stamina + 35.0 * dt)
+
+			if _car_mouse_timer <= 0.0:
+				yaw = lerp_angle(yaw, rover.car_yaw, minf(1.0, 4.8 * dt))
+
+			audio.update_wind(elev, storm_phase, storm_timer, storm_strength)
+			var is_cranking: bool = rover.ignition_timer > 0.65
+			var eng_active: bool = not is_cranking
+			var eng_spd: float = lerpf(0.12, 0.55, rover.ignition_timer / 0.65) if (rover.ignition_timer > 0.0 and not is_cranking) else (rover.speed_mps / 18.0)
+			var eng_fwd: float = 0.0 if (rover.ignition_timer > 0.0 or (rover.spikes_deployed and rover.grounded)) else fwd
+			audio.update_car_engine(eng_active, eng_spd, eng_fwd, rover.boost_active, rover.is_thrusting)
+		elif dev_active and dev_fly:
 			var fly_speed: float = (45.0 if Input.is_action_pressed("sprint") else 22.0) * speed_mult
 			var cos_p: float = cos(pitch)
 			var look_x: float = fx * cos_p
@@ -539,101 +945,119 @@ func _process(delta: float) -> void:
 			right_pick.planted = false
 		else:
 			var cur_ground: Dictionary = world.query_ground_at(px, py, pz)
-			var on_walkable: bool = float(cur_ground["ny"]) >= MAX_WALK_NY
+			var ground_ny: float = float(cur_ground["ny"])
+			var on_walkable: bool = standing_on_obstacle or (ground_ny >= MAX_WALK_NY)
+			var on_restable: bool = grounded and (standing_on_obstacle or ground_ny >= 0.54)
 			var is_crouching: bool = Input.is_action_pressed("crouch")
-			var any_pick_planted: bool = (left_pick.planted or right_pick.planted) and stamina > 0.0
-			var both_picks_planted: bool = left_pick.planted and right_pick.planted and stamina > 0.0
+			var l_active: bool = left_pick.planted and left_stamina > 0.0
+			var r_active: bool = right_pick.planted and right_stamina > 0.0
+			var any_pick_planted: bool = l_active or r_active
+
+			if not any_pick_planted:
+				current_surface_mat = world.get_surface_material_at(px, py)
+				if grounded and not standing_on_obstacle and world.get_water_depth_at(px, py, pz) > 0.06:
+					current_surface_mat = "water"
 
 			var is_sheltered: bool = false if storm_phase == "calm" else world.check_player_sheltered(px, py, pz, -storm_dir_x, -storm_dir_z)
-			if storm_phase != "calm" and (both_picks_planted or rope.active or (is_crouching and is_sheltered) or is_sheltered):
-				if rope.active:
-					shelter_text = "ANCHORED BY ROPE"
-				elif both_picks_planted:
-					shelter_text = "ANCHORED WITH BOTH PICKS"
+			if storm_phase != "calm" and is_sheltered:
+				shelter_text = "SHELTERED IN MOUNTAIN CAVE"
+
+			if rope.planting:
+				rope_text = "DRIVING PITON... %d%%" % int(clampf(rope.plant_progress, 0.0, 1.0) * 100.0)
+			elif rope.loose:
+				rope_text = "PITON FREED · SCROLL DOWN: REEL IN · UP: LET OUT (%d%%)" % int(clampf(rope.reel_scroll, 0.0, 1.0) * 100.0)
+			elif rope.active:
+				var dist_r: float = Vector3(px - rope.ax, py + 0.92 - rope.ay, pz - rope.az).length()
+				var pull_mode: String = "R: Unclip" if dist_r <= 4.2 else ("Tap R (%d/%d): Yank Free" % [rope.tug_count, rope.tug_needed] if on_restable else "Climb Back or Reach Ledge to Retrieve")
+				rope_text = "ROPE %.1fm / %.1fm · Scroll: Tighten/Slack · %s" % [dist_r, rope.belay_len, pull_mode]
+			elif aim_anchor:
+				if free_soil_aimed and aim_anchor_dict.is_empty():
+					climb_prompt_text = "Grass / Soil Slope Aimed — Press R to Drive Anchor"
 				else:
-					shelter_text = "SHELTERED IN MOUNTAIN CAVE"
+					climb_prompt_text = "Rock Fissure Aimed — Press R to Drive Piton"
 
-			if rope.active:
-				var dist_r: float = Vector3(px - rope.ax, py + 0.9 - rope.ay, pz - rope.az).length()
-				rope_text = "ROPE ANCHORED (%.1fm / %.0fm) — Press R on ground to retrieve" % [dist_r, rope.max_len]
+			if climb_prompt_text.is_empty() and (not on_walkable or (not aim_hit.is_empty() and float((aim_hit["normal"] as Vector3).y) < MAX_WALK_NY)) and not any_pick_planted:
+				climb_prompt_text = "Alternate LMB / RMB to Climb (R at Fissure = Rope)" if picks_equipped else "Steep Cliff! Press Q / 1 for Ice Picks (R at Fissure = Rope)"
 
-			if (not on_walkable or (not aim_hit.is_empty() and float((aim_hit["normal"] as Vector3).y) < MAX_WALK_NY)) and not any_pick_planted:
-				climb_prompt_text = "Aim Up & Alternate LMB / RMB to Climb (R = Place Rope Piton)" if picks_equipped else "Steep Cliff! Press Q / 1 for Ice Picks (or R for Rope)"
+			if not rope.active or rope.loose:
+				rope.tension = 0.0
 
+			var is_actively_climbing: bool = false
 			if any_pick_planted:
-				grounded = false
-				peak_air_y = py
-
-				var ax: float = 0.0
-				var ay: float = 0.0
-				var az: float = 0.0
-				var p_count: float = 0.0
-				if left_pick.planted:
-					ax += left_pick.x + left_pick.nx * 0.72
-					ay += left_pick.y - 1.12
-					az += left_pick.z + left_pick.nz * 0.72
-					p_count += 1.0
-				if right_pick.planted:
-					ax += right_pick.x + right_pick.nx * 0.72
-					ay += right_pick.y - 1.12
-					az += right_pick.z + right_pick.nz * 0.72
-					p_count += 1.0
-				ax /= p_count
-				ay /= p_count
-				az /= p_count
-
-				var pull_speed: float = 12.5
-				vx = (ax - px) * pull_speed
-				vy = (ay - py) * pull_speed
-				vz = (az - pz) * pull_speed
-
-				if storm_strength > 0.25 and not both_picks_planted and not rope.active:
-					vx += storm_dir_x * storm_strength * 8.0
-					vz += storm_dir_z * storm_strength * 8.0
-
-				if jump_buffer > 0.0 and stamina >= 15.0:
-					vy = 10.6
-					vx += fx * 3.5
-					vz += fz * 3.5
-					stamina = maxf(0.0, stamina - 16.0)
-					left_pick.planted = false
-					right_pick.planted = false
-					jump_buffer = 0.0
-					audio.play_sound(145.0, 65.0, 0.09, 0.07)
-
-				var drain: float = (3.5 if both_picks_planted else 8.5) * (1.2 if elev > b.IV else 1.0)
-				stamina = maxf(0.0, stamina - drain * dt)
-				if stamina <= 0.0:
-					left_pick.planted = false
-					right_pick.planted = false
-
-				px += vx * dt
-				py += vy * dt
-				pz += vz * dt
+				var c_res: Dictionary = _climb_ctrl.step_climbing(
+					dt, left_pick, right_pick, l_active, r_active,
+					px, py, pz, vx, vy, vz, yaw, fx, fz,
+					grounded, standing_on_obstacle, on_walkable, peak_air_y,
+					left_stamina, right_stamina, max_stamina, jump_buffer,
+					elev, b, rope, storm_strength, storm_dir_x, storm_dir_z, is_sheltered,
+					world, gear, audio
+				)
+				px = float(c_res["px"])
+				py = float(c_res["py"])
+				pz = float(c_res["pz"])
+				vx = float(c_res["vx"])
+				vy = float(c_res["vy"])
+				vz = float(c_res["vz"])
+				grounded = bool(c_res["grounded"])
+				standing_on_obstacle = bool(c_res["standing_on_obstacle"])
+				peak_air_y = float(c_res["peak_air_y"])
+				left_stamina = float(c_res["left_stamina"])
+				right_stamina = float(c_res["right_stamina"])
+				jump_buffer = float(c_res["jump_buffer"])
+				current_surface_mat = str(c_res["current_surface_mat"])
+				is_actively_climbing = bool(c_res["is_actively_climbing"])
 			else:
+				_climb_ctrl.reset(py)
 				var sprint: bool = Input.is_action_pressed("sprint") and not is_crouching
-				var standing_on_ice: bool = world.get_ice_factor_at(px, py) > 0.5
-				var snow_factor: float = 0.92 if (elev > b.III and not standing_on_ice) else 1.0
-				var slope_slow: float = (0.72 + 0.28 * float(cur_ground["ny"])) if grounded else 1.0
-				var base_speed: float = (3.2 if is_crouching else (11.4 if sprint else 7.4)) * snow_factor * slope_slow * speed_mult
+				var standing_on_ice: bool = current_surface_mat == "ice"
+				var snow_factor: float = 0.90 if (current_surface_mat == "snow") else 1.0
+				var wade_factor: float = 0.80 if (current_surface_mat == "water") else 1.0
+				var eff_ny: float = 1.0 if standing_on_obstacle else ground_ny
+				var slope_slow: float = (0.72 + 0.28 * eff_ny) if grounded else 1.0
+				var base_speed: float = (3.2 if is_crouching else (11.4 if sprint else 7.4)) * snow_factor * wade_factor * slope_slow * speed_mult
+				if not grounded and rope.active and not rope.loose and rope.tension > 0.85:
+					base_speed = minf(base_speed, 4.2)
 
+				var has_move_input: bool = absf(fwd) > 0.05 or absf(str_dir) > 0.05
 				var target_vx: float = (fx * fwd + rx * str_dir) * base_speed
 				var target_vz: float = (fz * fwd + rz * str_dir) * base_speed
 
-				if storm_strength > 0.05 and not is_sheltered and not rope.active:
+				if not grounded and rope.active and not rope.loose:
+					var r_chk := Vector3(px - rope.ax, py + 0.92 - rope.ay, pz - rope.az)
+					var d_chk: float = r_chk.length()
+					if d_chk >= clampf(rope.belay_len, 1.5, rope.max_len) * 0.95 and d_chk > 0.001:
+						var h_out := Vector2(r_chk.x, r_chk.z)
+						if h_out.length_squared() > 0.0001:
+							h_out = h_out.normalized()
+							var out_in: float = target_vx * h_out.x + target_vz * h_out.y
+							if out_in > 0.0:
+								target_vx -= h_out.x * out_in
+								target_vz -= h_out.y * out_in
+
+				if storm_strength > 0.05 and not is_sheltered:
 					var crouch_resist: float = 0.45 if is_crouching else 1.0
-					var gale_force: float = storm_strength * 38.0 * crouch_resist
+					var gale_force: float = storm_strength * 46.5 * crouch_resist
 					target_vx += storm_dir_x * gale_force
 					target_vz += storm_dir_z * gale_force
 
-				var accel: float = (2.4 if standing_on_ice else 18.0) if grounded else 8.5
-				vx += (target_vx - vx) * minf(1.0, accel * dt)
-				vz += (target_vz - vz) * minf(1.0, accel * dt)
+				if grounded:
+					var accel: float = 2.4 if standing_on_ice else 18.0
+					vx += (target_vx - vx) * minf(1.0, accel * dt)
+					vz += (target_vz - vz) * minf(1.0, accel * dt)
+				elif has_move_input or (storm_strength > 0.05 and not is_sheltered):
+					var air_accel: float = 2.8 if (rope.active and not rope.loose and rope.tension > 0.85) else 6.0
+					vx += (target_vx - vx) * minf(1.0, air_accel * dt)
+					vz += (target_vz - vz) * minf(1.0, air_accel * dt)
+				else:
+					var air_drag: float = maxf(0.0, 1.0 - 0.85 * dt)
+					vx *= air_drag
+					vz *= air_drag
 
-				if grounded and on_walkable:
-					coyote_timer = 0.16
-					var regen: float = 24.0 if elev > b.IV else 38.0
-					stamina = minf(max_stamina, stamina + regen * dt)
+				if on_restable:
+					coyote_timer = 0.16 if on_walkable else maxf(0.0, coyote_timer - dt)
+					var regen: float = (18.0 if elev > b.IV else 28.0) * (1.0 if on_walkable else 0.72)
+					left_stamina = minf(max_stamina, left_stamina + regen * dt)
+					right_stamina = minf(max_stamina, right_stamina + regen * dt)
 				else:
 					coyote_timer = maxf(0.0, coyote_timer - dt)
 
@@ -642,6 +1066,7 @@ func _process(delta: float) -> void:
 					if coyote_timer > 0.0:
 						vy = JUMP_SPEED
 						grounded = false
+						standing_on_obstacle = false
 						coyote_timer = 0.0
 						jump_buffer = 0.0
 						audio.play_sound(125.0, 45.0, 0.08, 0.06)
@@ -650,32 +1075,41 @@ func _process(delta: float) -> void:
 					px += (vx * dt) * 0.5
 					pz += (vz * dt) * 0.5
 				vy -= GRAVITY * dt
+				if grounded and vy > 0.0:
+					vy = 0.0
 				py += vy * dt
 
-				if rope.active:
-					var r_vec := Vector3(px - rope.ax, py + 0.9 - rope.ay, pz - rope.az)
-					var dist: float = r_vec.length()
-					if dist > rope.max_len:
-						var rn: Vector3 = r_vec / dist
-						px = rope.ax + rn.x * rope.max_len
-						py = rope.ay + rn.y * rope.max_len - 0.9
-						pz = rope.az + rn.z * rope.max_len
-						var radial_vel: float = vx * rn.x + vy * rn.y + vz * rn.z
-						if radial_vel > 0.0:
-							vx -= radial_vel * rn.x
-							vy -= radial_vel * rn.y
-							vz -= radial_vel * rn.z
-						peak_air_y = py
-						stamina = minf(max_stamina, stamina + 18.0 * dt)
+				if rope.active and not rope.loose:
+					var b_res: Dictionary = _rope_ctrl.apply_belay_constraint(
+						dt, rope, px, py, pz, vx, vy, vz, peak_air_y, grounded, dev_active, audio
+					)
+					px = float(b_res["px"])
+					py = float(b_res["py"])
+					pz = float(b_res["pz"])
+					vx = float(b_res["vx"])
+					vy = float(b_res["vy"])
+					vz = float(b_res["vz"])
+					peak_air_y = float(b_res["peak_air_y"])
+					var arrest_dmg: float = float(b_res["arrest_dmg"])
+					if arrest_dmg > 0.0:
+						health = maxf(0.0, health - arrest_dmg)
+						regen_delay = 4.0
+					if bool(b_res["impact"]):
+						impact_flashed.emit()
+					if not str(b_res["badge"]).is_empty():
+						badge_triggered.emit(str(b_res["badge"]))
+					var sg: float = float(b_res["stamina_gain"])
+					if sg > 0.0:
+						left_stamina = minf(max_stamina, left_stamina + sg)
+						right_stamina = minf(max_stamina, right_stamina + sg)
 
-			# Steep wall-sphere pushout collision
 			var wall_res: Dictionary = world.resolve_wall_spheres(px, py, pz, vx, vz, PLAYER_RADIUS, MAX_WALK_NY, any_pick_planted)
 			px = float(wall_res["px"])
+			py = float(wall_res["py"])
 			pz = float(wall_res["pz"])
 			vx = float(wall_res["vx"])
 			vz = float(wall_res["vz"])
 
-			# Nearby obstacle support & pushout
 			var obstacle_support_y: float = -INF
 			for o in world.get_nearby_obstacles(px, py):
 				var dx_o: float = px - o.x
@@ -687,9 +1121,7 @@ func _process(delta: float) -> void:
 						if o.top_y > obstacle_support_y:
 							obstacle_support_y = o.top_y
 					elif py < o.top_y - 0.45 and py > o.y - 2.0:
-						var dist_o: float = sqrt(dist_sq_o)
-						if dist_o < 0.001:
-							dist_o = 0.001
+						var dist_o: float = maxf(0.001, sqrt(dist_sq_o))
 						var overlap: float = min_r - dist_o
 						px += (dx_o / dist_o) * overlap
 						pz += (dz_o / dist_o) * overlap
@@ -697,71 +1129,113 @@ func _process(delta: float) -> void:
 			var g_hit: Dictionary = world.query_ground_at(px, py, pz)
 			var support_y: float = maxf(float(g_hit["y"]), obstacle_support_y)
 			var was_grounded: bool = grounded
+			var landed_obstacle: bool = obstacle_support_y > -INF and obstacle_support_y >= float(g_hit["y"]) - 0.05
 
-			if support_y > -INF and py <= support_y + 0.04:
+			if support_y > -INF and py <= support_y + 0.04 and not is_actively_climbing:
 				if not was_grounded and not any_pick_planted:
 					var fall_drop: float = peak_air_y - py
-					if fall_drop > 14.0:
-						impact_flashed.emit()
+					if fall_drop > 9.5:
 						audio.play_sound(70.0, 26.0, 0.35, 0.14, "sawtooth")
+						if not dev_active:
+							var fall_dmg: float = clampf((fall_drop - 9.5) * 6.5, 6.0, 110.0)
+							health = maxf(0.0, health - fall_dmg)
+							regen_delay = 4.0
+							impact_flashed.emit()
+							if health <= 0.0:
+								_respawn_at_base()
+								return
 				py = support_y
 				if not any_pick_planted:
 					vy = 0.0
 				grounded = true
+				standing_on_obstacle = landed_obstacle
 				peak_air_y = py
-			elif not any_pick_planted and was_grounded and vy <= 0.0 and support_y > -INF and (py - support_y) < 0.45 and float(g_hit["ny"]) >= MAX_WALK_NY:
+			elif not any_pick_planted and was_grounded and vy <= 0.0 and support_y > -INF and (py - support_y) < 0.45 and (landed_obstacle or float(g_hit["ny"]) >= MAX_WALK_NY):
 				py = support_y
 				vy = 0.0
 				grounded = true
+				standing_on_obstacle = landed_obstacle
 				peak_air_y = py
 			else:
 				grounded = false
+				standing_on_obstacle = false
 				if py > peak_air_y:
 					peak_air_y = py
 
 			var horiz_speed: float = sqrt(vx * vx + vz * vz)
-			if grounded and not any_pick_planted and on_walkable and horiz_speed > 1.3:
+			if grounded and not any_pick_planted and (standing_on_obstacle or on_walkable) and horiz_speed > 1.3:
 				step_timer -= dt * (horiz_speed / 6.5)
 				bob_phase += dt * horiz_speed * 1.55
 				if step_timer <= 0.0:
-					audio.play_sound(88.0, 36.0, 0.065, 0.05)
+					var step_mat: String = "rock" if standing_on_obstacle else current_surface_mat
+					var step_ice: bool = (step_mat == "ice") or world.get_ice_factor_at(px, py) > 0.5
+					var step_snow: bool = (step_mat == "snow") or (elev > b.III and not step_ice and step_mat != "water")
+					audio.play_footstep(step_ice, step_snow, horiz_speed / 11.4, step_mat)
 					step_timer = 0.43
 
 			audio.update_wind(elev, storm_phase, storm_timer, storm_strength)
 
-	# Camera roll, pitch punch, dynamic FOV
+		var water_prox: float = 0.0 if (dev_active and dev_fly) else world.get_water_proximity_at(px, py)
+		audio.update_stream_audio(water_prox, elev, b.II)
+		_bird_chirp_timer -= dt
+		if _bird_chirp_timer <= 0.0:
+			_bird_chirp_timer = _rng.randf_range(2.6, 6.4)
+			if elev < b.II + 6.0 and storm_strength < 0.25 and not (dev_active and dev_fly):
+				audio.play_bird_chirp()
+
+		if dev_active:
+			health = max_health
+			regen_delay = 0.0
+			left_stamina = max_stamina
+			right_stamina = max_stamina
+
+		best_elevation = maxf(best_elevation, maxf(0.0, py))
+		if in_car and rover != null:
+			_player_speed_mps = rover.speed_mps
+		else:
+			var disp := Vector3(px - _prev_px, py - _prev_py, pz - _prev_pz)
+			var inst_spd: float = disp.length() / maxf(dt, 0.001)
+			if inst_spd < 90.0:
+				_player_speed_mps = lerpf(_player_speed_mps, inst_spd, minf(1.0, 14.0 * dt))
+	else:
+		_player_speed_mps = lerpf(_player_speed_mps, 0.0, minf(1.0, 10.0 * dt))
+
 	var target_roll: float = 0.0
 	if left_pick.planted and not right_pick.planted:
 		target_roll = -0.045
 	elif right_pick.planted and not left_pick.planted:
 		target_roll = 0.045
+	if _climb_ctrl.left_sliding or _climb_ctrl.right_sliding:
+		target_roll += sin(time_sec * 16.0) * 0.0022
 	cam_roll += (target_roll - cam_roll) * minf(1.0, 10.0 * dt)
 	pitch_punch *= maxf(0.0, 1.0 - 12.0 * dt)
 
 	var horiz_v: float = sqrt(vx * vx + vz * vz)
-	var is_sprinting: bool = Input.is_action_pressed("sprint") and horiz_v > 8.0
-	var target_fov: float = settings.base_fov + (2.5 if is_sprinting else 0.0) + storm_strength * 2.0
+	var is_sprinting: bool = (not in_car) and Input.is_action_pressed("sprint") and horiz_v > 8.0
+	var pull_zoom: float = -0.95 * clampf(rope.tug_anim * 4.0, 0.0, 1.0)
+	var target_fov: float = settings.base_fov + (2.5 if is_sprinting else 0.0) + storm_strength * 2.0 + pull_zoom + (_car_fov_delta if in_car else 0.0)
 	if absf(camera.fov - target_fov) > 0.05:
 		camera.fov += (target_fov - camera.fov) * minf(1.0, 6.0 * dt)
 
-	gear.update_gear(dt, time_sec, left_pick, right_pick, rope, px, py, pz)
-	world.update_streaming_chunks(px, py, false, 8)
-	_sync_camera_transform()
+	gear.visible = not in_car
+	if not in_car:
+		gear.update_gear(
+			dt, time_sec, left_pick, right_pick,
+			_climb_ctrl.left_sliding, _climb_ctrl.right_sliding,
+			left_stamina, right_stamina, rope, px, py, pz,
+			world, storm_strength, storm_dir_x, storm_dir_z
+		)
+	var chunk_budget: int = 28 if (dev_active and dev_fly) else (24 if in_car else 16)
+	world.update_streaming_chunks(px, py, false, chunk_budget)
+	_session_save_accum += dt
+	if _session_save_accum >= 2.5:
+		_session_save_accum = 0.0
+		save_session()
+	_sync_camera_transform(dt)
 
 	var atmo_res: Dictionary = atmosphere.update_atmosphere(
-		dt,
-		time_sec,
-		camera,
-		px,
-		py,
-		pz,
-		elev,
-		storm_strength,
-		storm_dir_x,
-		storm_dir_z,
-		world.shared_materials,
-		settings,
-		b
+		dt, time_sec, camera, px, py, pz, elev,
+		storm_strength, storm_dir_x, storm_dir_z, world.shared_materials, settings, b
 	)
 
 	var stage_index: int = int(atmo_res["stage_index"])
@@ -770,20 +1244,38 @@ func _process(delta: float) -> void:
 		current_stage_idx = stage_index
 		stage_changed.emit(stage_index, spec.sub, spec.stage_name)
 
-	if hud_accum >= 0.045 or in_range != last_in_range:
+	if hud_accum >= 0.045 or in_range != last_in_range or aim_anchor != last_aim_anchor:
 		hud_accum = 0.0
 		last_in_range = in_range
-		_emit_hud(in_range, shelter_text, rope_text, climb_prompt_text, stage_index, spec.sub, spec.stage_name)
+		last_aim_anchor = aim_anchor
+		_emit_hud(in_range, aim_anchor, shelter_text, rope_text, climb_prompt_text, stage_index, spec.sub, spec.stage_name)
 
 
-func _sync_camera_transform() -> void:
+func _sync_camera_transform(dt: float = 0.016) -> void:
+	if in_car and rover != null:
+		var pose: Dictionary = rover.get_camera_pose(yaw, pitch, world, cam_roll, pitch_punch, dt)
+		camera.position = pose["pos"] as Vector3
+		camera.rotation = pose["rot"] as Vector3
+		_car_fov_delta = float(pose.get("fov_delta", 0.0))
+		return
+
 	var is_crouching: bool = Input.is_action_pressed("crouch") and not (dev_active and dev_fly)
 	var crouch_offset: float = -0.45 if is_crouching else 0.0
 	var any_planted: bool = left_pick.planted or right_pick.planted
 	var horiz_v: float = sqrt(vx * vx + vz * vz)
 	var bob_offset: float = sin(bob_phase) * 0.04 if (grounded and not dev_fly and not any_planted and horiz_v > 1.3) else 0.0
 
-	camera.position = Vector3(px, py + EYE_HEIGHT + crouch_offset + bob_offset, pz)
+	var eye_y: float = py + EYE_HEIGHT + crouch_offset + bob_offset
+	var cam_z: float = pz
+	if not (dev_active and dev_fly):
+		var max_wall_z: float = world.get_surface_z_fast(px, eye_y)
+		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px - 0.22, eye_y))
+		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px + 0.22, eye_y))
+		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px, eye_y + 0.16))
+		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px, eye_y - 0.16))
+		cam_z = maxf(pz, max_wall_z + 0.30)
+
+	camera.position = Vector3(px, eye_y, cam_z)
 	camera.rotation = Vector3(pitch + pitch_punch, yaw, cam_roll)
 
 
@@ -792,11 +1284,12 @@ func _emit_hud_immediate() -> void:
 	var info: Dictionary = atmosphere.get_stage_info(elev, world.get_bounds())
 	var idx: int = int(info["index"])
 	var spec: MountainAtmosphere.StageSpec = info["spec"]
-	_emit_hud(last_in_range, "", "", "", idx, spec.sub, spec.stage_name)
+	_emit_hud(last_in_range, last_aim_anchor, "", "", "", idx, spec.sub, spec.stage_name)
 
 
 func _emit_hud(
 	in_range: bool,
+	aim_anchor: bool,
 	shelter_text: String,
 	rope_text: String,
 	climb_prompt_text: String,
@@ -804,19 +1297,55 @@ func _emit_hud(
 	stage_sub: String,
 	stage_name: String
 ) -> void:
-	var any_planted: bool = (left_pick.planted or right_pick.planted) and stamina > 0.0
-	var show_stamina: bool = not (dev_active and dev_fly) and (stamina < 99.5 or any_planted or rope.active)
-	var stamina_color: Color = Color.html("#ff7b7b") if stamina < 25.0 else (Color.html("#8be0ff") if any_planted else Color.html("#8be0a4"))
+	var b: AscentSettings.StageBounds = world.get_bounds()
+	var l_planted: bool = left_pick.planted and left_stamina > 0.0
+	var r_planted: bool = right_pick.planted and right_stamina > 0.0
+	var not_fly: bool = not (dev_active and dev_fly)
+	var show_left: bool = not_fly and (picks_equipped or l_planted or left_stamina < 99.5)
+	var show_right: bool = not_fly and (picks_equipped or r_planted or right_stamina < 99.5)
 
+	var action_prog: float = 0.0
+	if rope.planting:
+		action_prog = rope.plant_progress
+	elif rope.loose:
+		action_prog = rope.reel_scroll
+
+	var chunk_pos: Vector2i = world.get_chunk_coords_at(px, py)
+	var car_near: bool = rover != null and rover.deployed and Vector3(px - rover.pos.x, py - rover.pos.y, pz - rover.pos.z).length() <= 9.0
 	hud_updated.emit({
 		"elevation": maxf(0.0, py),
+		"best_elevation": best_elevation,
+		"stage_bounds": [b.II, b.III, b.IV],
+		"in_stage_one": py < b.II,
 		"stage_index": stage_index,
 		"stage_sub": stage_sub,
 		"stage_name": stage_name,
-		"stamina": stamina,
-		"show_stamina": show_stamina,
-		"stamina_color": stamina_color,
+		"stage1_fog_mode": settings.stage1_fog_mode,
+		"stage2_fog_mode": settings.stage2_fog_mode,
+		"health": health,
+		"max_health": max_health,
+		"left_stamina": left_stamina,
+		"right_stamina": right_stamina,
+		"show_left_stamina": show_left and not in_car,
+		"show_right_stamina": show_right and not in_car,
+		"left_planted": l_planted,
+		"right_planted": r_planted,
+		"surface_mat": current_surface_mat,
+		"picks_equipped": picks_equipped,
+		"rope_active": rope.active,
+		"rope_planting": rope.planting,
+		"rope_loose": rope.loose,
+		"rope_reel_scroll": rope.reel_scroll,
+		"rope_hauling": rope.hauling,
+		"rope_haul_phase": rope.haul_phase,
+		"rope_tugs": rope.tug_count,
+		"rope_tug_needed": rope.tug_needed,
+		"rope_tug_anim": rope.tug_anim,
+		"rope_action_prog": action_prog,
+		"rope_belay": rope.belay_len,
+		"rope_tension": rope.tension,
 		"in_range": in_range,
+		"aim_anchor": aim_anchor,
 		"storm_phase": storm_phase,
 		"storm_timer": storm_timer,
 		"shelter_text": shelter_text,
@@ -826,5 +1355,25 @@ func _emit_hud(
 		"settings_open": settings_open,
 		"dev_active": dev_active,
 		"dev_fly": dev_fly,
+		"dev_force_storm": dev_force_storm,
 		"dev_speed": int(dev_speeds[dev_speed_idx]),
+		"chunk_debug": world.chunk_debug_visible,
+		"chunk_x": chunk_pos.x,
+		"chunk_band": chunk_pos.y,
+		"in_car": in_car,
+		"player_speed_mps": _player_speed_mps,
+		"player_speed_kmh": int(roundf(_player_speed_mps * 3.6)),
+		"car_deployed": rover.deployed if rover != null else false,
+		"car_near": car_near,
+		"car_speed_kmh": int(roundf(rover.speed_mps * 3.6)) if rover != null else 0,
+		"car_thruster": rover.thruster_charge if rover != null else 1.0,
+		"car_thrusting": rover.is_thrusting if rover != null else false,
+		"car_turbo": rover.boost_active if rover != null else false,
+		"car_skim": rover.skim_active if rover != null else false,
+		"car_surge": (rover.surge_timer > 0.0) if rover != null else false,
+		"car_spiked": rover.spikes_deployed if rover != null else false,
+		"car_spike_charge": rover.spike_charge if rover != null else 0.0,
+		"car_igniting": (rover.ignition_timer > 0.0) if rover != null else false,
+		"car_lights": rover.headlights_on if rover != null else false,
+		"car_airborne": (in_car and rover != null and not rover.grounded),
 	})

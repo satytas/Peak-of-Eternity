@@ -15,6 +15,9 @@ func _ready() -> void:
 
 	AscentPlayer.ensure_input_map()
 	settings = AscentSettings.load_from_disk()
+	DisplayServer.window_set_vsync_mode(
+		DisplayServer.VSYNC_ENABLED if settings.vsync_enabled else DisplayServer.VSYNC_DISABLED
+	)
 
 	atmosphere = get_node_or_null("Atmosphere") as MountainAtmosphere
 	if atmosphere == null:
@@ -65,5 +68,9 @@ func _ready() -> void:
 	hud.settings_changed.connect(player.update_settings)
 	hud.start_requested.connect(player.start_game)
 	hud.settings_open_requested.connect(player.set_settings_open)
+	hud.storm_toggle_requested.connect(player.toggle_test_storm)
+	hud.chunk_debug_toggle_requested.connect(player.toggle_chunk_debug)
+	hud.stage_fog_toggle_requested.connect(player.cycle_current_stage_fog)
+	hud.car_toggle_requested.connect(player.toggle_car.bind(true))
 
 	player.call_deferred("_emit_hud_immediate")

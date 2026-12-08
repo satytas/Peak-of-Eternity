@@ -1,42 +1,34 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=11 format=3 uid="uid://ck2fg2a30nlbg"]
 
-[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
-[ext_resource type="Script" path="res://scripts/atmosphere.gd" id="2_atmo"]
-[ext_resource type="Script" path="res://scripts/world.gd" id="3_world"]
-[ext_resource type="Script" path="res://scripts/gear.gd" id="4_gear"]
-[ext_resource type="Script" path="res://scripts/audio_engine.gd" id="5_audio"]
-[ext_resource type="PackedScene" path="res://scenes/Player.tscn" id="6_player"]
-[ext_resource type="Script" path="res://scripts/hud.gd" id="7_hud"]
+[ext_resource type="Script" uid="uid://buwpo06bqx8cd" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" uid="uid://bohs7dundssky" path="res://scripts/atmosphere.gd" id="2_atmo"]
+[ext_resource type="Script" uid="uid://tkuejrcc5lwr" path="res://scripts/world.gd" id="3_world"]
+[ext_resource type="Script" uid="uid://b4jhv17dsoi8k" path="res://scripts/gear.gd" id="4_gear"]
+[ext_resource type="Script" uid="uid://cpnkdbjnvoqbu" path="res://scripts/audio_engine.gd" id="5_audio"]
+[ext_resource type="PackedScene" uid="uid://druepjt6gy1nd" path="res://scenes/Player.tscn" id="6_player"]
+[ext_resource type="Script" uid="uid://cqt502uo3bus5" path="res://scripts/hud.gd" id="7_hud"]
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_purple_body"]
-albedo_color = Color(0.58, 0.16, 0.88, 1)
-roughness = 0.45
-emission_enabled = true
-emission = Color(0.32, 0.06, 0.55, 1)
-emission_energy_multiplier = 0.6
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_nxtc6"]
+sky_top_color = Color(0.345098, 0.576471, 0.819608, 1)
+sky_horizon_color = Color(0.603922, 0.721569, 0.831373, 1)
+sky_curve = 0.16
+ground_bottom_color = Color(0.168627, 0.227451, 0.160784, 1)
+ground_horizon_color = Color(0.603922, 0.721569, 0.831373, 1)
+ground_curve = 0.22
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_creature_eye"]
-albedo_color = Color(0.95, 1, 0.25, 1)
-emission_enabled = true
-emission = Color(0.95, 1, 0.25, 1)
-emission_energy_multiplier = 2.0
+[sub_resource type="Sky" id="Sky_jlsqs"]
+sky_material = SubResource("ProceduralSkyMaterial_nxtc6")
+radiance_size = 2
 
-[sub_resource type="CapsuleMesh" id="CapsuleMesh_body"]
-radius = 0.55
-height = 1.5
-
-[sub_resource type="SphereMesh" id="SphereMesh_head"]
-radius = 0.45
-height = 0.9
-
-[sub_resource type="SphereMesh" id="SphereMesh_eye"]
-radius = 0.1
-height = 0.2
-
-[sub_resource type="CylinderMesh" id="CylinderMesh_horn"]
-top_radius = 0.02
-bottom_radius = 0.1
-height = 0.45
+[sub_resource type="Environment" id="Environment_q8u5g"]
+background_mode = 2
+background_color = Color(0.603922, 0.721569, 0.831373, 1)
+sky = SubResource("Sky_jlsqs")
+ambient_light_source = 3
+ambient_light_energy = 0.86
+reflected_light_source = 2
+tonemap_mode = 3
+tonemap_white = 4.0
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -45,10 +37,18 @@ script = ExtResource("1_main")
 script = ExtResource("2_atmo")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="Atmosphere"]
+environment = SubResource("Environment_q8u5g")
 
 [node name="SunLight" type="DirectionalLight3D" parent="Atmosphere"]
-transform = Transform3D(0.707107, -0.5, 0.5, 0, 0.707107, 0.707107, -0.707107, -0.5, 0.5, 110, 170, 80)
+transform = Transform3D(0.588172, -0.63149, 0.505247, 0, 0.624736, 0.780836, -0.808736, -0.459266, 0.367452, 110, 170, 80)
+light_color = Color(1, 0.901961, 0.768627, 1)
+light_energy = 1.08
 shadow_enabled = true
+shadow_bias = 0.16
+shadow_normal_bias = 2.4
+directional_shadow_blend_splits = true
+directional_shadow_max_distance = 160.0
+directional_shadow_pancake_size = 25.0
 
 [node name="MountainWorld" type="Node3D" parent="."]
 script = ExtResource("3_world")
@@ -60,38 +60,6 @@ script = ExtResource("4_gear")
 script = ExtResource("5_audio")
 
 [node name="Player" parent="." instance=ExtResource("6_player")]
-
-[node name="TestPurpleCreature" type="Node3D" parent="."]
-transform = Transform3D(1.35, 0, 0, 0, 1.35, 0, 0, 0, 1.35, 0, 5.6, -17)
-
-[node name="Body" type="MeshInstance3D" parent="TestPurpleCreature"]
-mesh = SubResource("CapsuleMesh_body")
-surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
-
-[node name="Head" type="MeshInstance3D" parent="TestPurpleCreature"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.95, 0)
-mesh = SubResource("SphereMesh_head")
-surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
-
-[node name="EyeLeft" type="MeshInstance3D" parent="TestPurpleCreature"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.17, 1.02, 0.38)
-mesh = SubResource("SphereMesh_eye")
-surface_material_override/0 = SubResource("StandardMaterial3D_creature_eye")
-
-[node name="EyeRight" type="MeshInstance3D" parent="TestPurpleCreature"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.17, 1.02, 0.38)
-mesh = SubResource("SphereMesh_eye")
-surface_material_override/0 = SubResource("StandardMaterial3D_creature_eye")
-
-[node name="HornLeft" type="MeshInstance3D" parent="TestPurpleCreature"]
-transform = Transform3D(0.939693, 0.34202, 0, -0.34202, 0.939693, 0, 0, 0, 1, -0.28, 1.38, 0.05)
-mesh = SubResource("CylinderMesh_horn")
-surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
-
-[node name="HornRight" type="MeshInstance3D" parent="TestPurpleCreature"]
-transform = Transform3D(0.939693, -0.34202, 0, 0.34202, 0.939693, 0, 0, 0, 1, 0.28, 1.38, 0.05)
-mesh = SubResource("CylinderMesh_horn")
-surface_material_override/0 = SubResource("StandardMaterial3D_purple_body")
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("7_hud")

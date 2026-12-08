@@ -19,14 +19,23 @@ static func noise3d(x: float, y: float, z: float) -> float:
 	var uy: float = fy * fy * (3.0 - 2.0 * fy)
 	var uz: float = fz * fz * (3.0 - 2.0 * fz)
 
-	var n000: float = hash3d(ix, iy, iz)
-	var n100: float = hash3d(ix + 1.0, iy, iz)
-	var n010: float = hash3d(ix, iy + 1.0, iz)
-	var n110: float = hash3d(ix + 1.0, iy + 1.0, iz)
-	var n001: float = hash3d(ix, iy, iz + 1.0)
-	var n101: float = hash3d(ix + 1.0, iy, iz + 1.0)
-	var n011: float = hash3d(ix, iy + 1.0, iz + 1.0)
-	var n111: float = hash3d(ix + 1.0, iy + 1.0, iz + 1.0)
+	var base_dot: float = ix * 127.1 + iy * 311.7 + iz * 74.7
+	var h: float = sin(base_dot) * 43758.5453123
+	var n000: float = h - floorf(h)
+	h = sin(base_dot + 127.1) * 43758.5453123
+	var n100: float = h - floorf(h)
+	h = sin(base_dot + 311.7) * 43758.5453123
+	var n010: float = h - floorf(h)
+	h = sin(base_dot + 438.8) * 43758.5453123
+	var n110: float = h - floorf(h)
+	h = sin(base_dot + 74.7) * 43758.5453123
+	var n001: float = h - floorf(h)
+	h = sin(base_dot + 201.8) * 43758.5453123
+	var n101: float = h - floorf(h)
+	h = sin(base_dot + 386.4) * 43758.5453123
+	var n011: float = h - floorf(h)
+	h = sin(base_dot + 513.5) * 43758.5453123
+	var n111: float = h - floorf(h)
 
 	var nx00: float = n000 + (n100 - n000) * ux
 	var nx10: float = n010 + (n110 - n010) * ux

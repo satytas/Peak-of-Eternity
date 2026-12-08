@@ -1,8 +1,0 @@
-{
-  "name": "Endless Mountain v0.02",
-  "description": "A first-person 3D mountaineering and storm-survival climb up an endless procedural mountain face with strategic routes, ice picks, and rope pitons.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

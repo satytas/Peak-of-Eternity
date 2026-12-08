@@ -19,9 +19,11 @@ For an overview of the game, story premise, and inspiration, see the [root READM
 - **WASD / Arrow Keys** — Move | **Shift** — Sprint | **C / Ctrl** — Crouch & Shelter
 - **Space** — Jump / Wall-Lunge (while holding with picks)
 - **Q / 1** — Draw or Sheathe Ice Picks
-- **Left Click / Right Click** — Alternate Left & Right Ice Picks to scale steep cliffs
-- **R** — Drive / Retrieve Rope Piton (`14 m` tether; double-tap **R** to force detach)
+- **Left Click / Right Click** — Alternate Left & Right Ice Picks cleanly (glides smoothly upward when pressed; steer camera yaw/pitch while hanging to traverse or aim your pull)
+- **R** — Drive Piton on Grass, Dirt/Soil slopes, or Granite Rock Fissures / Unclip near piton or **Tap R rapidly (2–4x)** from a ledge to yank the line upward and pop the piton free (resets if you stop tapping)
+- **Mouse Wheel** — Tighten or loosen Rope Belay length while anchored, or **Scroll Up** to reel a popped piton back into hand (slows against headwind)
 - **H** — Toggle Controls Reference
 - **Tab / O** — Open Settings & Quick Presets (auto-saves to `user://ascent_settings.json`)
+- **Esc** — Pause to menu / Press **Esc** again to resume climb
 - **G** — Toggle Dev Mode (**F** Fly, **V** Cycle Speed `1x/4x/12x`, **1–4** Warp to Stage I–IV)
 - **F11** — Toggle Fullscreen / Windowed

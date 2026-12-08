@@ -1,6 +1,6 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=2 format=3 uid="uid://bckaiq7gkgbtn"]
 
-[ext_resource type="Script" path="res://scripts/prop_preview_node.gd" id="1_prefab"]
+[ext_resource type="Script" uid="uid://d1vndd7stcxq7" path="res://scripts/prop_preview_node.gd" id="1_prefab"]
 
 [node name="Boulder" type="Node3D"]
 script = ExtResource("1_prefab")

@@ -30,7 +30,7 @@ func _rebuild() -> void:
 
 		var crown := MeshInstance3D.new()
 		crown.name = "FoliageCrown"
-		crown.mesh = AscentPropMeshes.build_pine_foliage_mesh(false)
+		crown.mesh = AscentPropMeshes.build_pine_foliage_mesh(0)
 		var fmat := StandardMaterial3D.new()
 		fmat.albedo_color = Color.html("#1c3d2a")
 		fmat.roughness = 0.9

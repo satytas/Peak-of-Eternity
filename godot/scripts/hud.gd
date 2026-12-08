@@ -4,21 +4,443 @@ extends CanvasLayer
 signal settings_changed(next_settings: AscentSettings)
 signal start_requested()
 signal settings_open_requested(open: bool)
+signal storm_toggle_requested()
+signal chunk_debug_toggle_requested()
+signal stage_fog_toggle_requested()
+signal car_toggle_requested()
+
+
+class AscentHudCanvas extends Control:
+	var hud_visible: bool = false
+	var time_sec: float = 0.0
+
+	var elev_target: float = 0.0
+	var elev_vis: float = 0.0
+	var best_elev: float = 0.0
+
+	var hp_target: float = 100.0
+	var hp_vis: float = 100.0
+	var max_hp: float = 100.0
+	var hp_alpha: float = 0.0
+
+	var left_stam_target: float = 100.0
+	var left_stam_vis: float = 100.0
+	var right_stam_target: float = 100.0
+	var right_stam_vis: float = 100.0
+	var left_grip_alpha: float = 0.0
+	var right_grip_alpha: float = 0.0
+	var show_left_grip: bool = false
+	var show_right_grip: bool = false
+	var left_planted: bool = false
+	var right_planted: bool = false
+
+	var in_range: bool = false
+	var aim_anchor: bool = false
+	var dev_fly: bool = false
+	var surface_mat: String = "rock"
+
+	var rope_active: bool = false
+	var rope_loose: bool = false
+	var rope_reel_scroll: float = 0.0
+	var rope_reel_vis: float = 0.0
+	var rope_alpha: float = 0.0
+	var rope_belay: float = 6.0
+	var rope_tension_target: float = 0.0
+	var rope_tension_vis: float = 0.0
+	var rope_planting: bool = false
+	var rope_tugs: int = 0
+	var rope_tug_needed: int = 2
+	var rope_tug_anim: float = 0.0
+	var rope_action_prog: float = 0.0
+
+	var in_car: bool = false
+	var player_speed_kmh: int = 0
+	var player_speed_mps: float = 0.0
+	var player_speed_vis: float = 0.0
+	var car_speed_kmh: int = 0
+	var car_speed_vis: float = 0.0
+	var car_thruster: float = 1.0
+	var car_thruster_vis: float = 1.0
+	var car_thrusting: bool = false
+	var car_turbo: bool = false
+	var car_skim: bool = false
+	var car_surge: bool = false
+	var car_spiked: bool = false
+	var car_spike_charge: float = 0.0
+	var car_igniting: bool = false
+	var car_lights: bool = false
+	var car_airborne: bool = false
+
+	var font_display: Font
+	var font_mono: Font
+
+	func _init() -> void:
+		_build_fonts()
+
+	func _build_fonts() -> void:
+		var disp := SystemFont.new()
+		disp.font_names = PackedStringArray(["Segoe UI", "Arial", "Liberation Sans", "DejaVu Sans"])
+		disp.font_weight = 700
+		font_display = disp
+
+		var mono := SystemFont.new()
+		mono.font_names = PackedStringArray(["Segoe UI", "Arial", "Liberation Sans", "DejaVu Sans"])
+		mono.font_weight = 700
+		font_mono = mono
+
+	func _process(delta: float) -> void:
+		if not hud_visible:
+			return
+		var dt: float = minf(0.05, delta)
+		time_sec += dt
+		var k: float = minf(1.0, 14.0 * dt)
+		elev_vis = lerpf(elev_vis, elev_target, k)
+		hp_vis = lerpf(hp_vis, hp_target, k)
+		left_stam_vis = lerpf(left_stam_vis, left_stam_target, k)
+		right_stam_vis = lerpf(right_stam_vis, right_stam_target, k)
+		rope_tension_vis = lerpf(rope_tension_vis, rope_tension_target, k)
+		rope_reel_vis = lerpf(rope_reel_vis, rope_reel_scroll, k)
+		player_speed_vis = lerpf(player_speed_vis, float(player_speed_kmh), k)
+		car_speed_vis = lerpf(car_speed_vis, float(car_speed_kmh), k)
+		car_thruster_vis = lerpf(car_thruster_vis, car_thruster, minf(1.0, 18.0 * dt))
+
+		var want_hp: float = 1.0 if (not dev_fly and hp_target < max_hp - 0.4) else 0.0
+		hp_alpha = lerpf(hp_alpha, want_hp, minf(1.0, 9.0 * dt))
+		left_grip_alpha = lerpf(left_grip_alpha, 1.0 if show_left_grip else 0.0, minf(1.0, 11.0 * dt))
+		right_grip_alpha = lerpf(right_grip_alpha, 1.0 if show_right_grip else 0.0, minf(1.0, 11.0 * dt))
+		rope_alpha = lerpf(rope_alpha, 1.0 if (rope_active and not rope_loose) else 0.0, minf(1.0, 10.0 * dt))
+		queue_redraw()
+
+	func _draw_text_shadow(font: Font, pos: Vector2, txt: String, fsize: int, col: Color) -> void:
+		var shadow_col := Color(0.015, 0.02, 0.03, 0.86 * col.a)
+		var outline_col := Color(0.015, 0.02, 0.03, 0.90 * col.a)
+		draw_string(font, pos + Vector2(1.5, 2.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, shadow_col)
+		draw_string_outline(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, 3, outline_col)
+		draw_string(font, pos, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
+
+	func _draw_text_right(font: Font, right_x: float, pos_y: float, txt: String, fsize: int, col: Color) -> void:
+		var sz: Vector2 = font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
+		_draw_text_shadow(font, Vector2(right_x - sz.x, pos_y), txt, fsize, col)
+
+	func _draw_text_center(font: Font, cx: float, pos_y: float, txt: String, fsize: int, col: Color) -> void:
+		var sz: Vector2 = font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
+		_draw_text_shadow(font, Vector2(cx - sz.x * 0.5, pos_y), txt, fsize, col)
+
+	func _draw_taper_bar(rect: Rect2, ratio: float, fill_col: Color, alpha: float, flip_right: bool = false) -> void:
+		var r_clamped: float = clampf(ratio, 0.0, 1.0)
+		# Soft atmospheric ink track (no boxy container frame)
+		draw_rect(Rect2(rect.position + Vector2(-1.0, -1.0), rect.size + Vector2(2.0, 2.0)), Color(0.03, 0.035, 0.045, 0.52 * alpha))
+		draw_rect(rect, Color(0.11, 0.12, 0.14, 0.65 * alpha))
+		if r_clamped > 0.005:
+			var fill_w: float = rect.size.x * r_clamped
+			var fx: float = (rect.end.x - fill_w) if flip_right else rect.position.x
+			draw_rect(Rect2(fx, rect.position.y, fill_w, rect.size.y), Color(fill_col.r, fill_col.g, fill_col.b, alpha))
+		draw_rect(rect, Color(0.85, 0.78, 0.65, 0.24 * alpha), false, 1.0)
+
+	func _arm_fill_col(val: float, planted: bool) -> Color:
+		if val < 24.0:
+			return Color.html("#d9483e")
+		if val < 50.0:
+			return Color.html("#d48a3b")
+		if planted:
+			return Color.html("#79b8d4")
+		return Color.html("#ebe3d3")
+
+	func _draw() -> void:
+		if not hud_visible:
+			return
+		var w: float = size.x
+		var h: float = size.y
+		var center := Vector2(w * 0.5, h * 0.5)
+
+		if not in_car:
+			_draw_clean_reticle(center)
+		_draw_top_left_altimeter()
+		_draw_bottom_center_status(center.x, h)
+
+	func _draw_straight_arc_band(
+		arc_center: Vector2,
+		inner_r: float,
+		outer_r: float,
+		a_out_from: float,
+		a_out_to: float,
+		a_in_from: float,
+		a_in_to: float,
+		segs: int,
+		fill_col: Color
+	) -> void:
+		if segs < 2:
+			return
+		var pts := PackedVector2Array()
+		pts.resize((segs + 1) * 2)
+		for i in segs + 1:
+			var t: float = float(i) / float(segs)
+			var ang_out: float = lerpf(a_out_from, a_out_to, t)
+			var ang_in: float = lerpf(a_in_from, a_in_to, t)
+			pts[i] = arc_center + Vector2(cos(ang_out), sin(ang_out)) * outer_r
+			pts[(segs + 1) * 2 - 1 - i] = arc_center + Vector2(cos(ang_in), sin(ang_in)) * inner_r
+		draw_colored_polygon(pts, fill_col)
+
+	func _draw_straight_arc_outline(
+		arc_center: Vector2,
+		inner_r: float,
+		outer_r: float,
+		a_out_from: float,
+		a_out_to: float,
+		a_in_from: float,
+		a_in_to: float,
+		segs: int,
+		line_col: Color,
+		line_w: float
+	) -> void:
+		if segs < 2:
+			return
+		var outer_pts := PackedVector2Array()
+		var inner_pts := PackedVector2Array()
+		outer_pts.resize(segs + 1)
+		inner_pts.resize(segs + 1)
+		for i in segs + 1:
+			var t: float = float(i) / float(segs)
+			var ang_out: float = lerpf(a_out_from, a_out_to, t)
+			var ang_in: float = lerpf(a_in_from, a_in_to, t)
+			outer_pts[i] = arc_center + Vector2(cos(ang_out), sin(ang_out)) * outer_r
+			inner_pts[i] = arc_center + Vector2(cos(ang_in), sin(ang_in)) * inner_r
+		draw_polyline(outer_pts, line_col, line_w, true)
+		draw_polyline(inner_pts, line_col, line_w, true)
+		draw_line(inner_pts[0], outer_pts[0], line_col, line_w, true)
+		draw_line(inner_pts[segs], outer_pts[segs], line_col, line_w, true)
+
+	func _draw_clean_reticle(center: Vector2) -> void:
+		# Single clean alpine center dot
+		var halo := Color(0.02, 0.025, 0.035, 0.78)
+		var dot_col: Color = Color.html("#e3a84f") if aim_anchor else Color(0.97, 0.95, 0.91, 0.96)
+		draw_circle(center, 3.2, halo)
+		draw_circle(center, 1.9, dot_col)
+
+		# True-circle Left & Right semicircle gauges centered on the dot with straight vertical gap cuts
+		var gap_half: float = 4.0
+		var inner_r: float = 17.5
+		var outer_r: float = 20.5
+		var segs: int = 24
+		var off_out: float = asin(clampf(gap_half / outer_r, 0.0, 0.95))
+		var off_in: float = asin(clampf(gap_half / inner_r, 0.0, 0.95))
+
+		if left_grip_alpha > 0.02:
+			var l_ratio: float = clampf(left_stam_vis / 100.0, 0.0, 1.0)
+			var l_out_from: float = PI * 0.5 + off_out
+			var l_out_to: float = PI * 1.5 - off_out
+			var l_in_from: float = PI * 0.5 + off_in
+			var l_in_to: float = PI * 1.5 - off_in
+			var l_col: Color = _arm_fill_col(left_stam_vis, left_planted)
+			var l_border := Color(0.03, 0.04, 0.055, 0.85 * left_grip_alpha)
+			var l_track := Color(0.11, 0.13, 0.17, 0.58 * left_grip_alpha)
+			_draw_straight_arc_band(center, inner_r, outer_r, l_out_from, l_out_to, l_in_from, l_in_to, segs, l_track)
+			if l_ratio > 0.01:
+				var l_fill_out_to: float = lerpf(l_out_from, l_out_to, l_ratio)
+				var l_fill_in_to: float = lerpf(l_in_from, l_in_to, l_ratio)
+				var l_fill_segs: int = maxi(2, int(roundf(float(segs) * l_ratio)))
+				_draw_straight_arc_band(center, inner_r, outer_r, l_out_from, l_fill_out_to, l_in_from, l_fill_in_to, l_fill_segs, Color(l_col.r, l_col.g, l_col.b, 0.94 * left_grip_alpha))
+			_draw_straight_arc_outline(center, inner_r - 0.4, outer_r + 0.4, l_out_from, l_out_to, l_in_from, l_in_to, segs, l_border, 1.1)
+
+		if right_grip_alpha > 0.02:
+			var r_ratio: float = clampf(right_stam_vis / 100.0, 0.0, 1.0)
+			var r_out_from: float = PI * 0.5 - off_out
+			var r_out_to: float = -PI * 0.5 + off_out
+			var r_in_from: float = PI * 0.5 - off_in
+			var r_in_to: float = -PI * 0.5 + off_in
+			var r_col: Color = _arm_fill_col(right_stam_vis, right_planted)
+			var r_border := Color(0.03, 0.04, 0.055, 0.85 * right_grip_alpha)
+			var r_track := Color(0.11, 0.13, 0.17, 0.58 * right_grip_alpha)
+			_draw_straight_arc_band(center, inner_r, outer_r, r_out_from, r_out_to, r_in_from, r_in_to, segs, r_track)
+			if r_ratio > 0.01:
+				var r_fill_out_to: float = lerpf(r_out_from, r_out_to, r_ratio)
+				var r_fill_in_to: float = lerpf(r_in_from, r_in_to, r_ratio)
+				var r_fill_segs: int = maxi(2, int(roundf(float(segs) * r_ratio)))
+				_draw_straight_arc_band(center, inner_r, outer_r, r_out_from, r_fill_out_to, r_in_from, r_fill_in_to, r_fill_segs, Color(r_col.r, r_col.g, r_col.b, 0.94 * right_grip_alpha))
+			_draw_straight_arc_outline(center, inner_r - 0.4, outer_r + 0.4, r_out_from, r_out_to, r_in_from, r_in_to, segs, r_border, 1.1)
+
+		if rope_planting or rope_loose:
+			var prog: float = clampf((1.0 - rope_reel_vis) if rope_loose else rope_action_prog, 0.0, 1.0)
+			var prog_r: float = 26.0
+			draw_arc(center, prog_r, 0.0, TAU, 36, Color(0.03, 0.035, 0.045, 0.65), 3.0, true)
+			if prog > 0.01:
+				draw_arc(center, prog_r, -PI * 0.5, -PI * 0.5 + TAU * prog, 36, Color.html("#e3a84f"), 2.0, true)
+
+	func _draw_top_left_altimeter() -> void:
+		# High-contrast expedition altimeter docked top-left (readable against bright snow & dark sky)
+		var x0: float = 28.0
+		var y0: float = 24.0
+		var track_w: float = 160.0
+
+		var bg_rect := Rect2(x0 - 12.0, y0 - 8.0, track_w + 24.0, 68.0)
+		draw_rect(Rect2(bg_rect.position + Vector2(0.0, 2.0), bg_rect.size), Color(0.01, 0.015, 0.025, 0.35))
+		draw_rect(bg_rect, Color(0.055, 0.065, 0.085, 0.68))
+		draw_rect(bg_rect, Color(0.85, 0.78, 0.65, 0.28), false, 1.0)
+
+		var disp_m: int = maxi(0, int(roundf(elev_target)))
+		var elev_str: String = "%dm" % disp_m
+		_draw_text_shadow(font_mono, Vector2(x0, y0 + 21.0), elev_str, 24, Color.html("#ffffff"))
+		_draw_text_right(font_mono, x0 + track_w, y0 + 13.0, AscentSettings.BUILD_VERSION, 9, Color(0.84, 0.80, 0.72, 0.78))
+		_draw_text_shadow(font_mono, Vector2(x0 + 1.0, y0 + 36.0), "ALTITUDE", 9, Color(0.92, 0.87, 0.77, 0.92))
+
+		if best_elev > 2.0:
+			var best_m: int = int(roundf(best_elev))
+			_draw_text_right(font_mono, x0 + track_w, y0 + 36.0, "PEAK %dm" % best_m, 9, Color.html("#f0bd65"))
+
+		# High-contrast horizontal contour ruler ticks scrolling smoothly underneath
+		var tape_y: float = y0 + 47.0
+		draw_line(Vector2(x0, tape_y), Vector2(x0 + track_w, tape_y), Color(0.02, 0.025, 0.035, 0.70), 2.5, true)
+		draw_line(Vector2(x0, tape_y), Vector2(x0 + track_w, tape_y), Color(0.92, 0.86, 0.74, 0.45), 1.0, true)
+
+		var cx_tape: float = x0 + track_w * 0.5
+		var px_per_m: float = 2.6
+		var half_span_m: float = (track_w * 0.5 - 4.0) / px_per_m
+		var min_t: int = maxi(0, int(floorf((elev_vis - half_span_m) / 5.0)) * 5)
+		var max_t: int = int(ceilf((elev_vis + half_span_m) / 5.0)) * 5
+		var cur_t: int = min_t
+		while cur_t <= max_t:
+			var tx: float = cx_tape + (float(cur_t) - elev_vis) * px_per_m
+			if tx >= x0 + 2.0 and tx <= x0 + track_w - 2.0:
+				var fade: float = clampf(1.0 - absf(tx - cx_tape) / (track_w * 0.5), 0.22, 1.0)
+				var is_major: bool = (cur_t % 25 == 0)
+				var th: float = 8.0 if is_major else 4.5
+				draw_line(
+					Vector2(tx, tape_y - th * 0.5),
+					Vector2(tx, tape_y + th * 0.5),
+					Color(0.98, 0.94, 0.86, (0.90 if is_major else 0.52) * fade),
+					1.5 if is_major else 1.0,
+					true
+				)
+			cur_t += 5
+
+		# Center index pip on ruler
+		draw_line(Vector2(cx_tape, tape_y - 6.5), Vector2(cx_tape, tape_y + 6.5), Color.html("#f0bd65"), 2.0, true)
+
+		# Compact speed indicator when on foot (or climbing/falling) for direct comparison with the crawler
+		if not in_car:
+			var spd_box := Rect2(x0 - 12.0, y0 + 64.0, track_w + 24.0, 26.0)
+			draw_rect(Rect2(spd_box.position + Vector2(0.0, 1.5), spd_box.size), Color(0.01, 0.015, 0.025, 0.30))
+			draw_rect(spd_box, Color(0.055, 0.065, 0.085, 0.62))
+			draw_rect(spd_box, Color(0.85, 0.78, 0.65, 0.24), false, 1.0)
+			_draw_text_shadow(font_mono, Vector2(x0, y0 + 81.0), "SPEED", 9, Color(0.86, 0.82, 0.74, 0.86))
+			var foot_kmh: int = maxi(0, int(roundf(player_speed_vis)))
+			_draw_text_right(font_mono, x0 + track_w, y0 + 82.0, "%d KM/H  (%.1f m/s)" % [foot_kmh, player_speed_mps], 11, Color.html("#f7f2e8"))
+
+	func _draw_bottom_center_status(cx: float, h: float) -> void:
+		if in_car:
+			_draw_car_dashboard(cx, h)
+			return
+
+		var bar_w: float = 192.0
+		var cur_y: float = h - 34.0
+
+		# Minimal surface indicator only on snow or glacier ice when picks are out
+		if maxf(left_grip_alpha, right_grip_alpha) > 0.05 and (surface_mat == "ice" or surface_mat == "snow"):
+			var s_txt: String = "GLACIER ICE · SLIPPING" if surface_mat == "ice" else "PACKED SNOW"
+			var s_col: Color = Color.html("#a6ddf0") if surface_mat == "ice" else Color.html("#e3dcd0")
+			var sa: float = maxf(left_grip_alpha, right_grip_alpha)
+			_draw_text_center(font_mono, cx, cur_y + 10.0, s_txt, 9, Color(s_col.r, s_col.g, s_col.b, 0.84 * sa))
+			cur_y -= 20.0
+
+		# Minimalist Belay Rope tension readout + R tap yank pips when rope is active
+		if rope_alpha > 0.02:
+			var r_rect := Rect2(cx - bar_w * 0.5, cur_y, bar_w, 5.0)
+			var t_col: Color = Color.html("#c94a42") if rope_tension_vis > 0.86 else Color.html("#d99c4a")
+			_draw_text_shadow(font_mono, Vector2(r_rect.position.x, cur_y - 6.0), "BELAY %.1fm" % rope_belay, 10, Color(0.95, 0.89, 0.76, 0.90 * rope_alpha))
+			_draw_text_right(font_mono, r_rect.end.x, cur_y - 6.0, "%d%%" % int(roundf(rope_tension_vis * 100.0)), 10, Color(t_col.r, t_col.g, t_col.b, rope_alpha))
+			_draw_taper_bar(r_rect, rope_tension_vis, t_col, rope_alpha, false)
+
+			# Draw tug progress pips next to belay readout while player is tapping R rapidly
+			if rope_tugs > 0 and rope_tug_needed > 1:
+				for pi in rope_tug_needed:
+					var px_pip: float = cx - float(rope_tug_needed - 1) * 7.0 + float(pi) * 14.0
+					var py_pip: float = cur_y - 10.0
+					var lit: bool = pi < rope_tugs
+					draw_circle(Vector2(px_pip, py_pip), 3.2, Color.html("#e3a84f") if lit else Color(0.45, 0.42, 0.36, 0.55 * rope_alpha))
+
+			cur_y -= 26.0
+
+		# Minimalist Vitality bar only fades in when hurt
+		if hp_alpha > 0.02:
+			var hp_ratio: float = clampf(hp_vis / maxf(1.0, max_hp), 0.0, 1.0)
+			var hp_col: Color = Color.html("#c94a42") if hp_ratio < 0.35 else (Color.html("#d48b3b") if hp_ratio < 0.70 else Color.html("#7aa874"))
+			var hp_rect := Rect2(cx - bar_w * 0.5, cur_y, bar_w, 5.0)
+			_draw_text_shadow(font_mono, Vector2(hp_rect.position.x, cur_y - 6.0), "VITALITY", 10, Color(0.88, 0.84, 0.76, 0.90 * hp_alpha))
+			_draw_text_right(font_mono, hp_rect.end.x, cur_y - 6.0, "%d%%" % int(roundf(hp_ratio * 100.0)), 10, Color(hp_col.r, hp_col.g, hp_col.b, hp_alpha))
+			_draw_taper_bar(hp_rect, hp_ratio, hp_col, hp_alpha, false)
+
+	func _draw_car_dashboard(cx: float, h: float) -> void:
+		var dash_w: float = 264.0
+		var dash_h: float = 78.0
+		var x0: float = cx - dash_w * 0.5
+		var y0: float = h - 102.0
+		var bg := Rect2(x0, y0, dash_w, dash_h)
+		draw_rect(Rect2(bg.position + Vector2(0.0, 2.0), bg.size), Color(0.01, 0.015, 0.025, 0.45))
+		draw_rect(bg, Color(0.055, 0.065, 0.085, 0.76))
+		var border_col: Color = Color.html("#e3a84f") if (car_spiked or car_spike_charge > 0.02 or car_igniting) else (Color.html("#a8d6eb") if car_skim else (Color.html("#8ec4d9") if car_thrusting else (Color.html("#c49356") if (car_turbo or car_surge) else Color(0.85, 0.78, 0.65, 0.32))))
+		draw_rect(bg, border_col, false, 1.2)
+		if car_spike_charge > 0.02 and not car_spiked:
+			draw_rect(Rect2(x0 + 1.0, y0 + dash_h - 3.0, (dash_w - 2.0) * clampf(car_spike_charge, 0.0, 1.0), 2.5), Color.html("#e3a84f"))
+
+		var spd_i: int = maxi(0, int(roundf(car_speed_vis)))
+		var spd_str: String = "%d" % spd_i
+		var spd_w: float = font_mono.get_string_size(spd_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
+		_draw_text_shadow(font_mono, Vector2(x0 + 14.0, y0 + 27.0), spd_str, 24, Color.html("#ffffff"))
+		_draw_text_shadow(font_mono, Vector2(x0 + 20.0 + spd_w, y0 + 27.0), "KM/H", 10, Color(0.85, 0.80, 0.72, 0.85))
+
+		var mode_txt: String
+		var mode_col: Color
+		if car_igniting:
+			mode_txt = "STARTING ENGINE..."
+			mode_col = Color.html("#f0bd65")
+		elif car_spiked:
+			mode_txt = "SPIKED · ANCHORED [R]"
+			mode_col = Color.html("#e3a84f")
+		elif car_spike_charge > 0.02:
+			mode_txt = "HOLD [R] SPIKES %d%%" % int(roundf(car_spike_charge * 100.0))
+			mode_col = Color.html("#f0bd65")
+		elif car_skim:
+			mode_txt = "SKIM OVERDRIVE"
+			mode_col = Color.html("#bce6f7")
+		elif car_surge:
+			mode_txt = "KINETIC SURGE"
+			mode_col = Color.html("#e0be79")
+		elif car_thrusting:
+			mode_txt = "COLD-GAS FLOAT"
+			mode_col = Color.html("#98d2e6")
+		elif car_turbo:
+			mode_txt = "BOOST"
+			mode_col = Color.html("#d69c5c")
+		elif car_airborne:
+			mode_txt = "AIRBORNE"
+			mode_col = Color.html("#a6ddf0")
+		else:
+			mode_txt = "CRAWLER · " + surface_mat.to_upper()
+			mode_col = Color.html("#d4aa6a")
+		_draw_text_right(font_mono, x0 + dash_w - 12.0, y0 + 21.0, mode_txt, 10, mode_col)
+		var hl_txt: String = "LIGHTS ON [Z]" if car_lights else "LIGHTS OFF [Z]"
+		var hl_col: Color = Color.html("#f4dfa8") if car_lights else Color(0.68, 0.65, 0.59, 0.74)
+		_draw_text_right(font_mono, x0 + dash_w - 12.0, y0 + 34.0, hl_txt, 9, hl_col)
+
+		var thr_rect := Rect2(x0 + 14.0, y0 + 55.0, dash_w - 28.0, 6.0)
+		var thr_pct: int = int(roundf(clampf(car_thruster_vis, 0.0, 1.0) * 100.0))
+		var thr_col: Color = Color.html("#a8d6eb") if car_thrusting else (Color.html("#c95a4c") if car_thruster_vis < 0.22 else Color.html("#bfa16b"))
+		_draw_text_shadow(font_mono, Vector2(thr_rect.position.x, y0 + 50.0), "COLD-GAS FLOAT [SPACE]", 9, Color(0.95, 0.90, 0.82, 0.92))
+		_draw_text_right(font_mono, thr_rect.end.x, y0 + 50.0, "%d%%" % thr_pct, 9, thr_col)
+		_draw_taper_bar(thr_rect, car_thruster_vis, thr_col, 0.96, false)
+
+		_draw_text_center(font_mono, cx, h - 10.0, "W/S Drive · A/D Steer · Shift: Boost · Space: Float · Hold R: Spikes · Z: Lights", 9, Color(0.94, 0.90, 0.82, 0.84))
+
 
 var _settings: AscentSettings
 var _ui_theme: Theme
 
-var _crosshair: Panel
-var _crosshair_style: StyleBoxFlat
+var _canvas: AscentHudCanvas
 var _impact_flash: ColorRect
+var _fps_lbl: Label
+var _keys_hint_lbl: Label
 
-var _elev_card: PanelContainer
-var _elev_value: Label
-var _fps_label: Label
-var _stage_label: Label
-var _top_hint_chip: PanelContainer
-var _help_panel: PanelContainer
-
+var _bottom_alerts: VBoxContainer
 var _banner_panel: PanelContainer
 var _banner_sub: Label
 var _banner_title: Label
@@ -32,12 +454,9 @@ var _rope_label: Label
 var _climb_bar: PanelContainer
 var _climb_label: Label
 
-var _stamina_bar: ProgressBar
-var _stamina_fill_sb: StyleBoxFlat
-
+var _help_panel: PanelContainer
 var _dev_panel: PanelContainer
 var _dev_label: Label
-
 var _badge_panel: PanelContainer
 var _badge_label: Label
 
@@ -50,6 +469,13 @@ var _fog_page: VBoxContainer
 var _render_page: VBoxContainer
 var _copy_btn: Button
 var _reset_btn: Button
+var _storm_test_btn: Button
+var _chunk_debug_btn: Button
+var _stage_fog_btn: Button
+var _car_toggle_btn: Button
+var _start_car_btn: Button
+var _vsync_btn: Button
+var _ground_tex_btn: Button
 var _slider_bindings: Array[Dictionary] = []
 
 var _help_visible: bool = false
@@ -58,6 +484,7 @@ var _badge_timer: float = 0.0
 var _impact_timer: float = 0.0
 var _copy_timer: float = 0.0
 var _fps_accum: float = 0.0
+var _fps_val: int = 60
 
 
 func setup(initial_settings: AscentSettings) -> void:
@@ -77,14 +504,9 @@ func _process(delta: float) -> void:
 	_fps_accum += delta
 	if _fps_accum >= 0.25:
 		_fps_accum = 0.0
-		var fps: int = int(round(Engine.get_frames_per_second()))
-		_fps_label.text = "%d FPS" % fps
-		if fps >= 55:
-			_fps_label.add_theme_color_override("font_color", Color.html("#8be0a4"))
-		elif fps >= 30:
-			_fps_label.add_theme_color_override("font_color", Color.html("#f5ca72"))
-		else:
-			_fps_label.add_theme_color_override("font_color", Color.html("#ff7b7b"))
+		_fps_val = int(round(Engine.get_frames_per_second()))
+		if is_instance_valid(_fps_lbl):
+			_fps_lbl.text = "%d FPS" % _fps_val
 	if _banner_timer > 0.0:
 		_banner_timer -= delta
 		if _banner_timer <= 0.0:
@@ -103,34 +525,91 @@ func _process(delta: float) -> void:
 
 
 func on_hud_updated(snap: Dictionary) -> void:
-	_elev_value.text = "%.1f m" % float(snap["elevation"])
-	_stage_label.text = "%s — %s" % [str(snap["stage_sub"]), str(snap["stage_name"])]
-
-	var in_range: bool = bool(snap["in_range"])
-	if in_range:
-		_crosshair_style.bg_color = Color.html("#7ae6ff")
-		_crosshair.scale = Vector2(1.65, 1.65)
-	else:
-		_crosshair_style.bg_color = Color(1.0, 1.0, 1.0, 0.9)
-		_crosshair.scale = Vector2.ONE
-
 	var active: bool = bool(snap["is_active"])
 	var open: bool = bool(snap["settings_open"])
-	_crosshair.visible = active and not open
-	_top_hint_chip.visible = active and not open
-	_help_panel.visible = active and not open and _help_visible
+	var show_hud: bool = active and not open
+
+	_canvas.hud_visible = show_hud
+	_canvas.visible = show_hud
+	_canvas.queue_redraw()
+	_fps_lbl.visible = show_hud
+	_keys_hint_lbl.visible = show_hud
+	_bottom_alerts.visible = show_hud
+	_help_panel.visible = show_hud and _help_visible
 	_start_overlay.visible = not active and not open
 	_settings_panel.visible = open
-	_play_btn.text = "Resume Climb (Space)" if float(snap["elevation"]) > 5.0 else "Start Climb (Space)"
 
+	var elev: float = float(snap["elevation"])
+	_play_btn.text = "Resume Climb (Space / Esc)" if elev > 5.0 else "Start Climb (Space)"
+
+	_canvas.elev_target = elev
+	_canvas.best_elev = float(snap.get("best_elevation", elev))
+
+	_canvas.hp_target = clampf(float(snap.get("health", 100.0)), 0.0, 100.0)
+	_canvas.max_hp = maxf(1.0, float(snap.get("max_health", 100.0)))
+	_canvas.dev_fly = bool(snap.get("dev_fly", false))
+
+	_canvas.left_stam_target = clampf(float(snap.get("left_stamina", 100.0)), 0.0, 100.0)
+	_canvas.right_stam_target = clampf(float(snap.get("right_stamina", 100.0)), 0.0, 100.0)
+	_canvas.show_left_grip = bool(snap.get("show_left_stamina", false))
+	_canvas.show_right_grip = bool(snap.get("show_right_stamina", false))
+	_canvas.left_planted = bool(snap.get("left_planted", false))
+	_canvas.right_planted = bool(snap.get("right_planted", false))
+	_canvas.surface_mat = str(snap.get("surface_mat", "rock"))
+
+	_canvas.in_range = bool(snap["in_range"])
+	_canvas.aim_anchor = bool(snap.get("aim_anchor", false))
+
+	var in_car_val: bool = bool(snap.get("in_car", false))
+	var car_near_val: bool = bool(snap.get("car_near", false))
+	_canvas.in_car = in_car_val
+	_canvas.player_speed_kmh = int(snap.get("player_speed_kmh", 0))
+	_canvas.player_speed_mps = float(snap.get("player_speed_mps", 0.0))
+	_canvas.car_speed_kmh = int(snap.get("car_speed_kmh", 0))
+	_canvas.car_thruster = clampf(float(snap.get("car_thruster", 1.0)), 0.0, 1.0)
+	_canvas.car_thrusting = bool(snap.get("car_thrusting", false))
+	_canvas.car_turbo = bool(snap.get("car_turbo", false))
+	_canvas.car_skim = bool(snap.get("car_skim", false))
+	_canvas.car_surge = bool(snap.get("car_surge", false))
+	_canvas.car_spiked = bool(snap.get("car_spiked", false))
+	_canvas.car_spike_charge = clampf(float(snap.get("car_spike_charge", 0.0)), 0.0, 1.0)
+	_canvas.car_igniting = bool(snap.get("car_igniting", false))
+	_canvas.car_lights = bool(snap.get("car_lights", false))
+	_canvas.car_airborne = bool(snap.get("car_airborne", false))
+
+	if is_instance_valid(_keys_hint_lbl):
+		if in_car_val:
+			_keys_hint_lbl.text = "E: Exit · Hold R: Spikes · Shift: Boost · Space: Float · Z: Lights · Tab: Settings"
+		elif car_near_val:
+			_keys_hint_lbl.text = "E: Enter Snow Crawler · T: Wind · H: Keys · Tab: Settings"
+		else:
+			_keys_hint_lbl.text = "E: Summon Snow Crawler · T: Wind · H: Keys · Tab: Settings"
+
+	if is_instance_valid(_car_toggle_btn):
+		_car_toggle_btn.text = "Exit Crawler (E)" if in_car_val else ("Enter Crawler (E)" if car_near_val else "Drive Crawler (E)")
+	if is_instance_valid(_start_car_btn):
+		_start_car_btn.text = "Exit Crawler (E)" if in_car_val else ("Drive Crawler (E)" if car_near_val else "Spawn Crawler (E)")
+
+	_canvas.rope_active = bool(snap.get("rope_active", false))
+	_canvas.rope_loose = bool(snap.get("rope_loose", false))
+	_canvas.rope_reel_scroll = clampf(float(snap.get("rope_reel_scroll", 0.0)), 0.0, 1.0)
+	_canvas.rope_belay = float(snap.get("rope_belay", 0.0))
+	_canvas.rope_tension_target = clampf(float(snap.get("rope_tension", 0.0)), 0.0, 1.0)
+	_canvas.rope_planting = bool(snap.get("rope_planting", false))
+	_canvas.rope_tugs = int(snap.get("rope_tugs", 0))
+	_canvas.rope_tug_needed = int(snap.get("rope_tug_needed", 2))
+	_canvas.rope_tug_anim = float(snap.get("rope_tug_anim", 0.0))
+	_canvas.rope_action_prog = clampf(float(snap.get("rope_action_prog", 0.0)), 0.0, 1.0)
+
+	# Temporary debugging / status prompts
 	var storm_phase: String = str(snap["storm_phase"])
 	var storm_timer: float = float(snap["storm_timer"])
 	if storm_phase == "warning":
 		_storm_bar.visible = true
-		_storm_label.text = "GALE WARNING (%.1fs) — Duck into Mountain Cave (C) or Anchor Rope (R)" % storm_timer
+		_storm_label.text = "GALE WARNING (%.1fs) — Duck into Cave (C) or Anchor (R)" % storm_timer
 	elif storm_phase == "storm":
 		_storm_bar.visible = true
-		_storm_label.text = "BLIZZARD GALE (%.1fs) — STAY ANCHORED OR SHELTERED!" % storm_timer
+		_storm_label.text = "BLIZZARD GALE (%.1fs) — SEEK SHELTER OR ROPE" % storm_timer
 	else:
 		_storm_bar.visible = false
 
@@ -146,15 +625,33 @@ func on_hud_updated(snap: Dictionary) -> void:
 	_climb_bar.visible = not climb_text.is_empty()
 	_climb_label.text = climb_text
 
-	_stamina_bar.visible = bool(snap["show_stamina"])
-	_stamina_bar.value = clampf(float(snap["stamina"]), 0.0, 100.0)
-	_stamina_fill_sb.bg_color = snap["stamina_color"]
+	var stage_idx: int = int(snap.get("stage_index", 0))
+	var s1_fog: int = int(snap.get("stage1_fog_mode", _settings.stage1_fog_mode))
+	var s2_fog: int = int(snap.get("stage2_fog_mode", _settings.stage2_fog_mode))
+	_settings.stage1_fog_mode = s1_fog
+	_settings.stage2_fog_mode = s2_fog
+	if is_instance_valid(_reset_btn):
+		_reset_btn.disabled = not _settings.is_modified()
+
+	var chunk_on: bool = bool(snap.get("chunk_debug", false))
+	var s1_labels: Array[String] = ["30% Fog", "20% Fog", "40% Fog", "OFF"]
+	var s2_labels: Array[String] = ["30% Fog", "25% Fog", "40% Fog", "OFF"]
+
+	if is_instance_valid(_storm_test_btn):
+		var storm_active_ui: bool = bool(snap.get("dev_force_storm", false)) or storm_phase != "calm"
+		_storm_test_btn.text = "Test Wind: ON (T)" if storm_active_ui else "Test Wind: OFF (T)"
+
+	if is_instance_valid(_chunk_debug_btn):
+		_chunk_debug_btn.text = "Chunks: ON" if chunk_on else "Chunks: OFF"
 
 	var dev_active: bool = bool(snap["dev_active"])
 	_dev_panel.visible = dev_active
 	if dev_active:
-		var fly_str: String = "ON" if bool(snap["dev_fly"]) else "OFF"
-		_dev_label.text = "DEV  |  Fly: %s (F)  |  Speed: %dx (V)  |  Up/Down: Space/C  |  Warp: 1–4  |  Hide: G" % [fly_str, int(snap["dev_speed"])]
+		var fly_str: String = "ON" if _canvas.dev_fly else "OFF"
+		var cx: int = int(snap.get("chunk_x", 0))
+		var cb: int = int(snap.get("chunk_band", 0))
+		var grid_str: String = "ON" if chunk_on else "OFF"
+		_dev_label.text = "DEV GOD  |  %d FPS  |  Chunk (%d, %d)  |  Grid: %s  |  Fly: %s (F)  |  Speed: %dx (V)  |  Warp: 1–4  |  Hide: G" % [_fps_val, cx, cb, grid_str, fly_str, int(snap["dev_speed"])]
 
 
 func on_stage_changed(_idx: int, sub: String, title: String) -> void:
@@ -167,7 +664,7 @@ func on_stage_changed(_idx: int, sub: String, title: String) -> void:
 func on_badge_triggered(text: String) -> void:
 	_badge_label.text = text
 	_badge_panel.visible = true
-	_badge_timer = 2.8
+	_badge_timer = 2.6
 
 
 func on_impact_flashed() -> void:
@@ -177,66 +674,73 @@ func on_impact_flashed() -> void:
 
 func _build_godot_theme() -> Theme:
 	var th := Theme.new()
+	var ui_font := SystemFont.new()
+	ui_font.font_names = PackedStringArray(["Segoe UI", "Arial", "Liberation Sans", "DejaVu Sans"])
+	ui_font.font_weight = 600
+	th.default_font = ui_font
 	th.default_font_size = 13
 
-	var panel_sb := _make_flat_box(Color.html("#1b202be8"), Color.html("#374154"), 4, 12, 8)
+	var panel_sb := _make_flat_box(Color.html("#16181cee"), Color.html("#8c734e"), 4, 12, 8)
 	th.set_stylebox("panel", "PanelContainer", panel_sb)
 
-	var btn_norm := _make_flat_box(Color.html("#28303e"), Color.html("#435066"), 4, 14, 7)
-	var btn_hover := _make_flat_box(Color.html("#344054"), Color.html("#64789c"), 4, 14, 7)
-	var btn_press := _make_flat_box(Color.html("#1d2430"), Color.html("#7aa2dc"), 4, 14, 7)
-	var btn_dis := _make_flat_box(Color.html("#1b2029"), Color.html("#2d3442"), 4, 14, 7)
+	var btn_norm := _make_flat_box(Color.html("#23252a"), Color.html("#786346"), 3, 14, 7)
+	var btn_hover := _make_flat_box(Color.html("#30333a"), Color.html("#c49a58"), 3, 14, 7)
+	var btn_press := _make_flat_box(Color.html("#17191d"), Color.html("#e3a84f"), 3, 14, 7)
+	var btn_dis := _make_flat_box(Color.html("#18191d"), Color.html("#38342e"), 3, 14, 7)
 	th.set_stylebox("normal", "Button", btn_norm)
 	th.set_stylebox("hover", "Button", btn_hover)
 	th.set_stylebox("pressed", "Button", btn_press)
 	th.set_stylebox("focus", "Button", btn_hover)
 	th.set_stylebox("disabled", "Button", btn_dis)
-	th.set_color("font_color", "Button", Color.html("#e2e8f0"))
+	th.set_color("font_color", "Button", Color.html("#efe8da"))
 	th.set_color("font_hover_color", "Button", Color.html("#ffffff"))
-	th.set_color("font_pressed_color", "Button", Color.html("#a9cbff"))
-	th.set_color("font_disabled_color", "Button", Color.html("#647084"))
+	th.set_color("font_pressed_color", "Button", Color.html("#f4d69c"))
+	th.set_color("font_disabled_color", "Button", Color.html("#756f64"))
 
-	var tab_panel := _make_flat_box(Color.html("#181d26"), Color.html("#303848"), 0, 0, 0)
-	var tab_sel := _make_flat_box(Color.html("#28303e"), Color.html("#6085bf"), 0, 14, 7)
+	var tab_panel := _make_flat_box(Color.html("#15171b"), Color.html("#5c4e3a"), 0, 0, 0)
+	var tab_sel := _make_flat_box(Color.html("#23262c"), Color.html("#c49a58"), 0, 14, 7)
 	tab_sel.border_width_top = 2
 	tab_sel.border_width_bottom = 0
-	var tab_unsel := _make_flat_box(Color.html("#151921"), Color.html("#2b3240"), 0, 14, 7)
-	var tab_hov := _make_flat_box(Color.html("#202632"), Color.html("#404a5e"), 0, 14, 7)
+	var tab_unsel := _make_flat_box(Color.html("#131518"), Color.html("#38332b"), 0, 14, 7)
+	var tab_hov := _make_flat_box(Color.html("#1d2025"), Color.html("#786346"), 0, 14, 7)
 	th.set_stylebox("panel", "TabContainer", tab_panel)
 	th.set_stylebox("tab_selected", "TabContainer", tab_sel)
 	th.set_stylebox("tab_unselected", "TabContainer", tab_unsel)
 	th.set_stylebox("tab_hovered", "TabContainer", tab_hov)
-	th.set_color("font_selected_color", "TabContainer", Color.html("#f8fafc"))
-	th.set_color("font_unselected_color", "TabContainer", Color.html("#94a3b8"))
+	th.set_color("font_selected_color", "TabContainer", Color.html("#faf4e8"))
+	th.set_color("font_unselected_color", "TabContainer", Color.html("#9c9383"))
 
 	var slider_bg := StyleBoxFlat.new()
-	slider_bg.bg_color = Color.html("#11151c")
-	slider_bg.border_color = Color.html("#353e4e")
+	slider_bg.bg_color = Color.html("#0e1013")
+	slider_bg.border_color = Color.html("#524737")
 	slider_bg.set_border_width_all(1)
-	slider_bg.set_corner_radius_all(3)
+	slider_bg.set_corner_radius_all(2)
 	slider_bg.content_margin_top = 4
 	slider_bg.content_margin_bottom = 4
 	th.set_stylebox("slider", "HSlider", slider_bg)
 
 	var slider_fill := StyleBoxFlat.new()
-	slider_fill.bg_color = Color.html("#5f97e8")
-	slider_fill.set_corner_radius_all(3)
+	slider_fill.bg_color = Color.html("#c9944c")
+	slider_fill.set_corner_radius_all(2)
 	th.set_stylebox("grabber_area", "HSlider", slider_fill)
 	th.set_stylebox("grabber_area_highlight", "HSlider", slider_fill)
 
 	var sep_sb := StyleBoxLine.new()
-	sep_sb.color = Color.html("#313947")
+	sep_sb.color = Color.html("#423c32")
 	sep_sb.thickness = 1
 	th.set_stylebox("separator", "HSeparator", sep_sb)
 
-	th.set_color("font_color", "Label", Color.html("#e2e8f0"))
+	th.set_color("font_color", "Label", Color.html("#efe8da"))
+	th.set_color("font_shadow_color", "Label", Color(0.015, 0.02, 0.03, 0.80))
+	th.set_constant("shadow_offset_x", "Label", 1)
+	th.set_constant("shadow_offset_y", "Label", 1)
 	return th
 
 
 func _make_flat_box(
 	bg: Color,
 	border: Color,
-	radius: int = 4,
+	radius: int = 3,
 	pad_x: int = 12,
 	pad_y: int = 8
 ) -> StyleBoxFlat:
@@ -259,143 +763,94 @@ func _build_ui() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
-	# Fall impact red flash
+	_canvas = AscentHudCanvas.new()
+	_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_canvas)
+
 	_impact_flash = ColorRect.new()
 	_impact_flash.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_impact_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_impact_flash.color = Color(0.706, 0.118, 0.118, 0.0)
+	_impact_flash.color = Color(0.65, 0.14, 0.12, 0.0)
 	root.add_child(_impact_flash)
 
-	# Center crosshair
-	_crosshair = Panel.new()
-	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_crosshair.custom_minimum_size = Vector2(6, 6)
-	_crosshair.size = Vector2(6, 6)
-	_crosshair.pivot_offset = Vector2(3, 3)
-	_crosshair.anchor_left = 0.5
-	_crosshair.anchor_top = 0.5
-	_crosshair.anchor_right = 0.5
-	_crosshair.anchor_bottom = 0.5
-	_crosshair.offset_left = -3
-	_crosshair.offset_top = -3
-	_crosshair.offset_right = 3
-	_crosshair.offset_bottom = 3
-	_crosshair_style = StyleBoxFlat.new()
-	_crosshair_style.bg_color = Color(1, 1, 1, 0.9)
-	_crosshair_style.set_corner_radius_all(3)
-	_crosshair.add_theme_stylebox_override("panel", _crosshair_style)
-	root.add_child(_crosshair)
+	# Always-visible top-right FPS readout + quiet keys hint
+	_fps_lbl = Label.new()
+	_fps_lbl.text = "%d FPS" % _fps_val
+	_fps_lbl.anchor_left = 1.0
+	_fps_lbl.anchor_right = 1.0
+	_fps_lbl.anchor_top = 0.0
+	_fps_lbl.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_fps_lbl.offset_right = -20
+	_fps_lbl.offset_top = 12
+	_fps_lbl.add_theme_font_size_override("font_size", 12)
+	_fps_lbl.add_theme_color_override("font_color", Color.html("#f0e9db"))
+	_fps_lbl.add_theme_color_override("font_outline_color", Color(0.04, 0.045, 0.055, 0.90))
+	_fps_lbl.add_theme_constant_override("outline_size", 3)
+	root.add_child(_fps_lbl)
 
-	# Compact Top-Left Altitude & Stage Card
-	_elev_card = PanelContainer.new()
-	_elev_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_elev_card.anchor_left = 0.0
-	_elev_card.anchor_top = 0.0
-	_elev_card.offset_left = 16
-	_elev_card.offset_top = 16
-	_elev_card.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#171c25d8"), Color.html("#343e52"), 4, 14, 9))
-	root.add_child(_elev_card)
+	_keys_hint_lbl = Label.new()
+	_keys_hint_lbl.text = "E: Summon Snow Crawler · T: Wind · K: Chunks · H: Keys · Tab: Settings"
+	_keys_hint_lbl.anchor_left = 1.0
+	_keys_hint_lbl.anchor_right = 1.0
+	_keys_hint_lbl.anchor_top = 0.0
+	_keys_hint_lbl.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_keys_hint_lbl.offset_right = -20
+	_keys_hint_lbl.offset_top = 30
+	_keys_hint_lbl.add_theme_font_size_override("font_size", 11)
+	_keys_hint_lbl.add_theme_color_override("font_color", Color(0.95, 0.92, 0.85, 0.80))
+	_keys_hint_lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.055, 0.065, 0.85))
+	_keys_hint_lbl.add_theme_constant_override("outline_size", 3)
+	root.add_child(_keys_hint_lbl)
 
-	var elev_vb := VBoxContainer.new()
-	elev_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	elev_vb.add_theme_constant_override("separation", 2)
-	_elev_card.add_child(elev_vb)
+	_build_shared_alerts_and_panels(root)
+	_build_start_overlay(root)
+	_build_settings_panel(root)
 
-	var elev_row := HBoxContainer.new()
-	elev_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	elev_row.add_theme_constant_override("separation", 8)
-	elev_vb.add_child(elev_row)
 
-	var alt_tag := Label.new()
-	alt_tag.text = "ALT"
-	alt_tag.add_theme_font_size_override("font_size", 11)
-	alt_tag.add_theme_color_override("font_color", Color.html("#8c9bb0"))
-	elev_row.add_child(alt_tag)
-
-	_elev_value = Label.new()
-	_elev_value.text = "0.0 m"
-	_elev_value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_elev_value.add_theme_font_size_override("font_size", 20)
-	_elev_value.add_theme_color_override("font_color", Color.html("#ffffff"))
-	elev_row.add_child(_elev_value)
-
-	_fps_label = Label.new()
-	_fps_label.text = "-- FPS"
-	_fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_fps_label.add_theme_font_size_override("font_size", 12)
-	_fps_label.add_theme_color_override("font_color", Color.html("#8be0a4"))
-	elev_row.add_child(_fps_label)
-
-	_stage_label = Label.new()
-	_stage_label.text = "Stage I — The Timberline Base"
-	_stage_label.add_theme_font_size_override("font_size", 12)
-	_stage_label.add_theme_color_override("font_color", Color.html("#f5ca72"))
-	elev_vb.add_child(_stage_label)
-
-	# Compact Top-Right Hint Chip
-	_top_hint_chip = PanelContainer.new()
-	_top_hint_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_top_hint_chip.anchor_left = 1.0
-	_top_hint_chip.anchor_right = 1.0
-	_top_hint_chip.anchor_top = 0.0
-	_top_hint_chip.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_top_hint_chip.offset_left = -16
-	_top_hint_chip.offset_right = -16
-	_top_hint_chip.offset_top = 16
-	_top_hint_chip.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#171c25cc"), Color.html("#343e52"), 4, 12, 7))
-	root.add_child(_top_hint_chip)
-
-	var chip_lbl := Label.new()
-	chip_lbl.text = "H: Controls   |   Tab: Settings   |   Esc: Pause"
-	chip_lbl.add_theme_font_size_override("font_size", 12)
-	chip_lbl.add_theme_color_override("font_color", Color.html("#cbd5e1"))
-	_top_hint_chip.add_child(chip_lbl)
-
-	# Collapsible Controls Reference Card (toggled with H)
+func _build_shared_alerts_and_panels(root: Control) -> void:
 	_help_panel = PanelContainer.new()
 	_help_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_help_panel.anchor_left = 1.0
 	_help_panel.anchor_right = 1.0
 	_help_panel.anchor_top = 0.0
 	_help_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_help_panel.offset_left = -16
-	_help_panel.offset_right = -16
-	_help_panel.offset_top = 56
+	_help_panel.offset_right = -20
+	_help_panel.offset_top = 54
 	_help_panel.visible = false
-	_help_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#171c25ee"), Color.html("#46546e"), 4, 14, 10))
+	_help_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#15171bf2"), Color.html("#8c734e"), 4, 14, 10))
 	root.add_child(_help_panel)
 
 	var help_vb := VBoxContainer.new()
 	help_vb.add_theme_constant_override("separation", 6)
 	_help_panel.add_child(help_vb)
 	var help_hdr := Label.new()
-	help_hdr.text = "CONTROLS"
+	help_hdr.text = "CLIMBING CONTROLS"
 	help_hdr.add_theme_font_size_override("font_size", 11)
-	help_hdr.add_theme_color_override("font_color", Color.html("#f5ca72"))
+	help_hdr.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 	help_vb.add_child(help_hdr)
 	help_vb.add_child(_make_controls_grid())
 
-	# Bottom Center Stack (Banner, Alert Bars, Stamina)
-	var bottom_center := VBoxContainer.new()
-	bottom_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bottom_center.anchor_left = 0.5
-	bottom_center.anchor_right = 0.5
-	bottom_center.anchor_top = 1.0
-	bottom_center.anchor_bottom = 1.0
-	bottom_center.offset_left = -360
-	bottom_center.offset_right = 360
-	bottom_center.offset_top = -240
-	bottom_center.offset_bottom = -38
-	bottom_center.alignment = BoxContainer.ALIGNMENT_END
-	bottom_center.add_theme_constant_override("separation", 6)
-	root.add_child(bottom_center)
+	_bottom_alerts = VBoxContainer.new()
+	_bottom_alerts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bottom_alerts.anchor_left = 0.5
+	_bottom_alerts.anchor_right = 0.5
+	_bottom_alerts.anchor_top = 1.0
+	_bottom_alerts.anchor_bottom = 1.0
+	_bottom_alerts.offset_left = -360
+	_bottom_alerts.offset_right = 360
+	_bottom_alerts.offset_top = -255
+	_bottom_alerts.offset_bottom = -78
+	_bottom_alerts.alignment = BoxContainer.ALIGNMENT_END
+	_bottom_alerts.add_theme_constant_override("separation", 6)
+	root.add_child(_bottom_alerts)
 
 	_banner_panel = PanelContainer.new()
 	_banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_banner_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_banner_panel.visible = false
-	_banner_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#171c25ea"), Color.html("#4a556a"), 4, 24, 10))
-	bottom_center.add_child(_banner_panel)
+	_banner_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#15171be8"), Color.html("#8c734e"), 4, 26, 10))
+	_bottom_alerts.add_child(_banner_panel)
 
 	var banner_vb := VBoxContainer.new()
 	banner_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -405,48 +860,31 @@ func _build_ui() -> void:
 	_banner_sub = Label.new()
 	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_sub.add_theme_font_size_override("font_size", 11)
-	_banner_sub.add_theme_color_override("font_color", Color.html("#f5ca72"))
+	_banner_sub.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 	banner_vb.add_child(_banner_sub)
 
 	_banner_title = Label.new()
 	_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_title.add_theme_font_size_override("font_size", 20)
-	_banner_title.add_theme_color_override("font_color", Color.html("#ffffff"))
+	_banner_title.add_theme_color_override("font_color", Color.html("#faf6ed"))
 	banner_vb.add_child(_banner_title)
 
-	_storm_bar = _make_status_bar(Color.html("#33181ae8"), Color.html("#e06050"), Color.html("#ffd6c7"))
+	_storm_bar = _make_status_bar(Color.html("#2a1617eb"), Color.html("#c94a42"), Color.html("#f9d6d2"))
 	_storm_label = _storm_bar.get_child(0) as Label
-	bottom_center.add_child(_storm_bar)
+	_bottom_alerts.add_child(_storm_bar)
 
-	_shelter_bar = _make_status_bar(Color.html("#162c22e8"), Color.html("#52c986"), Color.html("#bdf7d2"))
+	_shelter_bar = _make_status_bar(Color.html("#16231beb"), Color.html("#7aa874"), Color.html("#d7ecd3"))
 	_shelter_label = _shelter_bar.get_child(0) as Label
-	bottom_center.add_child(_shelter_bar)
+	_bottom_alerts.add_child(_shelter_bar)
 
-	_rope_bar = _make_status_bar(Color.html("#2c2014e8"), Color.html("#e39b48"), Color.html("#ffe0b5"))
+	_rope_bar = _make_status_bar(Color.html("#261e13eb"), Color.html("#d49b46"), Color.html("#faeccd"))
 	_rope_label = _rope_bar.get_child(0) as Label
-	bottom_center.add_child(_rope_bar)
+	_bottom_alerts.add_child(_rope_bar)
 
-	_climb_bar = _make_status_bar(Color.html("#1b212be8"), Color.html("#5a96d8"), Color.html("#eef3f8"))
+	_climb_bar = _make_status_bar(Color.html("#191b20eb"), Color.html("#9c8f78"), Color.html("#efeae0"))
 	_climb_label = _climb_bar.get_child(0) as Label
-	bottom_center.add_child(_climb_bar)
+	_bottom_alerts.add_child(_climb_bar)
 
-	_stamina_bar = ProgressBar.new()
-	_stamina_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_stamina_bar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_stamina_bar.custom_minimum_size = Vector2(240, 12)
-	_stamina_bar.min_value = 0.0
-	_stamina_bar.max_value = 100.0
-	_stamina_bar.value = 100.0
-	_stamina_bar.show_percentage = false
-	_stamina_bar.visible = false
-	var stam_bg := _make_flat_box(Color.html("#13171fe6"), Color.html("#3b4455"), 2, 0, 0)
-	_stamina_fill_sb = StyleBoxFlat.new()
-	_stamina_fill_sb.bg_color = Color.html("#8be0a4")
-	_stamina_bar.add_theme_stylebox_override("background", stam_bg)
-	_stamina_bar.add_theme_stylebox_override("fill", _stamina_fill_sb)
-	bottom_center.add_child(_stamina_bar)
-
-	# Docked Bottom Dev Strip (when G is active)
 	_dev_panel = PanelContainer.new()
 	_dev_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_dev_panel.anchor_left = 0.0
@@ -455,7 +893,7 @@ func _build_ui() -> void:
 	_dev_panel.anchor_bottom = 1.0
 	_dev_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_dev_panel.visible = false
-	var dev_sb := _make_flat_box(Color.html("#171a23eb"), Color.html("#3a394c"), 0, 16, 6)
+	var dev_sb := _make_flat_box(Color.html("#121317eb"), Color.html("#4a4236"), 0, 16, 4)
 	dev_sb.border_width_left = 0
 	dev_sb.border_width_right = 0
 	dev_sb.border_width_bottom = 0
@@ -463,11 +901,10 @@ func _build_ui() -> void:
 	root.add_child(_dev_panel)
 
 	_dev_label = Label.new()
-	_dev_label.add_theme_font_size_override("font_size", 12)
-	_dev_label.add_theme_color_override("font_color", Color.html("#f5ca72"))
+	_dev_label.add_theme_font_size_override("font_size", 11)
+	_dev_label.add_theme_color_override("font_color", Color.html("#e3a84f"))
 	_dev_panel.add_child(_dev_label)
 
-	# Bottom-right Action Toast
 	_badge_panel = PanelContainer.new()
 	_badge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_badge_panel.anchor_left = 1.0
@@ -476,22 +913,17 @@ func _build_ui() -> void:
 	_badge_panel.anchor_bottom = 1.0
 	_badge_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_badge_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_badge_panel.offset_left = -16
-	_badge_panel.offset_right = -16
-	_badge_panel.offset_top = -38
-	_badge_panel.offset_bottom = -38
+	_badge_panel.offset_right = -24
+	_badge_panel.offset_bottom = -72
 	_badge_panel.visible = false
-	_badge_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#1b212be8"), Color.html("#4a6282"), 4, 12, 6))
+	_badge_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#16181ceb"), Color.html("#c49a58"), 3, 12, 6))
 	root.add_child(_badge_panel)
 
 	_badge_label = Label.new()
 	_badge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_badge_label.add_theme_font_size_override("font_size", 12)
-	_badge_label.add_theme_color_override("font_color", Color.html("#cce2ff"))
+	_badge_label.add_theme_color_override("font_color", Color.html("#f5eedf"))
 	_badge_panel.add_child(_badge_label)
-
-	_build_start_overlay(root)
-	_build_settings_panel(root)
 
 
 func _make_controls_grid() -> GridContainer:
@@ -501,26 +933,32 @@ func _make_controls_grid() -> GridContainer:
 	grid.add_theme_constant_override("v_separation", 4)
 
 	var pairs: Array[Array] = [
-		["WASD / Arrows", "Move & Steer"],
-		["Shift / C", "Sprint / Crouch (Shelter)"],
-		["Space", "Jump / Wall-Lunge"],
+		["WASD / Arrows", "Move & Steer (On Foot or Snow Crawler)"],
+		["E", "Deploy / Enter / Exit Snow Crawler"],
+		["Space", "Jump (Foot) · Cold-Gas Float (In Crawler)"],
+		["Shift", "Sprint (Foot) · Boost / Hover-Skim with Space (In Crawler)"],
+		["C", "Crouch (On Foot)"],
 		["Q or 1", "Draw / Sheathe Ice Picks"],
-		["LMB / RMB", "Plant Left / Right Ice Pick"],
-		["R", "Place / Retrieve Rope Piton"],
-		["Tab / O", "World & View Settings"],
-		["G / F11", "Dev Mode / Fullscreen"],
+		["LMB / RMB", "Left / Right Pick (Look to Steer Climb)"],
+		["R", "Drive/Yank Piton (Foot) · Hold R / Tap Release Ground Spikes (In Crawler)"],
+		["Z", "Toggle Wide Crawler Headlights (In Crawler)"],
+		["Mouse Wheel", "Scroll Down: Tighten Belay / Reel In · Scroll Up: Slack / Push Out"],
+		["T", "Toggle Test Wind Storm (Any Altitude)"],
+		["G", "Toggle Dev God Mode (No Damage, Inf Stamina, Fly: F, Speed: V, Warp: 1–4)"],
+		["Tab / O", "Settings"],
+		["Esc", "Pause / Resume Climb"],
 	]
 	for p in pairs:
 		var k := Label.new()
 		k.text = str(p[0])
 		k.add_theme_font_size_override("font_size", 12)
-		k.add_theme_color_override("font_color", Color.html("#93c5fd"))
+		k.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 		grid.add_child(k)
 
 		var d := Label.new()
 		d.text = str(p[1])
 		d.add_theme_font_size_override("font_size", 12)
-		d.add_theme_color_override("font_color", Color.html("#e2e8f0"))
+		d.add_theme_color_override("font_color", Color.html("#ede7db"))
 		grid.add_child(d)
 
 	return grid
@@ -531,13 +969,15 @@ func _make_status_bar(bg: Color, accent: Color, text_col: Color) -> PanelContain
 	pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pc.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	pc.visible = false
-	var sb := _make_flat_box(bg, accent, 3, 14, 6)
+	var sb := _make_flat_box(bg, accent, 3, 14, 5)
 	sb.border_width_left = 3
 	pc.add_theme_stylebox_override("panel", sb)
 	var lbl := Label.new()
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", text_col)
+	lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.72))
+	lbl.add_theme_constant_override("shadow_offset_y", 1)
 	pc.add_child(lbl)
 	return pc
 
@@ -545,7 +985,7 @@ func _make_status_bar(bg: Color, accent: Color, text_col: Color) -> PanelContain
 func _build_start_overlay(root: Control) -> void:
 	_start_overlay = ColorRect.new()
 	_start_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_start_overlay.color = Color(0.05, 0.07, 0.11, 0.52)
+	_start_overlay.color = Color(0.04, 0.045, 0.055, 0.56)
 	root.add_child(_start_overlay)
 
 	var center := CenterContainer.new()
@@ -554,8 +994,8 @@ func _build_start_overlay(root: Control) -> void:
 	_start_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(480, 0)
-	card.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#1a202bf2"), Color.html("#3c4659"), 6, 26, 22))
+	card.custom_minimum_size = Vector2(520, 0)
+	card.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#15171bf2"), Color.html("#8c734e"), 5, 26, 22))
 	center.add_child(card)
 
 	var vb := VBoxContainer.new()
@@ -563,23 +1003,23 @@ func _build_start_overlay(root: Control) -> void:
 	card.add_child(vb)
 
 	var title := Label.new()
-	title.text = "ASCENT"
+	title.text = "PEAK OF ETERNITY"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 34)
-	title.add_theme_color_override("font_color", Color.html("#ffffff"))
+	title.add_theme_font_size_override("font_size", 32)
+	title.add_theme_color_override("font_color", Color.html("#faf6ed"))
 	vb.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Endless Alpine Climb"
+	subtitle.text = "Alpine Ascent · Build %s" % AscentSettings.BUILD_VERSION
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle.add_theme_font_size_override("font_size", 13)
-	subtitle.add_theme_color_override("font_color", Color.html("#f5ca72"))
+	subtitle.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 	vb.add_child(subtitle)
 
 	vb.add_child(HSeparator.new())
 
 	var controls_box := PanelContainer.new()
-	controls_box.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#131822"), Color.html("#2d3647"), 4, 14, 10))
+	controls_box.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#101215"), Color.html("#4a4033"), 3, 14, 10))
 	vb.add_child(controls_box)
 	controls_box.add_child(_make_controls_grid())
 
@@ -591,10 +1031,17 @@ func _build_start_overlay(root: Control) -> void:
 	_play_btn = Button.new()
 	_play_btn.text = "Start Climb (Space)"
 	_play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_play_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#3465a4"), Color.html("#6aa1e8"), 4, 18, 9))
-	_play_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#4278bd"), Color.html("#8bbaf5"), 4, 18, 9))
+	_play_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#805828"), Color.html("#d4aa6a"), 3, 18, 9))
+	_play_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#9c6d33"), Color.html("#edc788"), 3, 18, 9))
 	_play_btn.pressed.connect(func() -> void: start_requested.emit())
 	btn_row.add_child(_play_btn)
+
+	_start_car_btn = Button.new()
+	_start_car_btn.text = "Spawn Crawler (E)"
+	_start_car_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#2b3640"), Color.html("#ea6f28"), 3, 14, 9))
+	_start_car_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#374552"), Color.html("#ff964d"), 3, 14, 9))
+	_start_car_btn.pressed.connect(func() -> void: car_toggle_requested.emit())
+	btn_row.add_child(_start_car_btn)
 
 	var tune_btn := Button.new()
 	tune_btn.text = "Settings (Tab)"
@@ -619,14 +1066,13 @@ func _build_settings_panel(root: Control) -> void:
 	_settings_panel.offset_top = 14
 	_settings_panel.offset_bottom = -14
 	_settings_panel.visible = false
-	_settings_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#191e28f5"), Color.html("#3a4354"), 6, 0, 0))
+	_settings_panel.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#15171bf5"), Color.html("#7c6747"), 4, 0, 0))
 	root.add_child(_settings_panel)
 
 	var main_vb := VBoxContainer.new()
 	main_vb.add_theme_constant_override("separation", 0)
 	_settings_panel.add_child(main_vb)
 
-	# Header
 	var hdr := MarginContainer.new()
 	hdr.add_theme_constant_override("margin_left", 14)
 	hdr.add_theme_constant_override("margin_right", 10)
@@ -640,84 +1086,57 @@ func _build_settings_panel(root: Control) -> void:
 	hdr_lbl.text = "Settings"
 	hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_lbl.add_theme_font_size_override("font_size", 15)
-	hdr_lbl.add_theme_color_override("font_color", Color.html("#f5ca72"))
+	hdr_lbl.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 	hdr_hb.add_child(hdr_lbl)
 
 	var close_btn := Button.new()
-	close_btn.text = "Close (Tab)"
+	close_btn.text = "Close (Tab / Esc)"
 	close_btn.add_theme_font_size_override("font_size", 12)
 	close_btn.pressed.connect(func() -> void: settings_open_requested.emit(false))
 	hdr_hb.add_child(close_btn)
 
-	# 1-Click Presets Row (makes tweaking fast & intuitive)
-	var preset_margin := MarginContainer.new()
-	preset_margin.add_theme_constant_override("margin_left", 14)
-	preset_margin.add_theme_constant_override("margin_right", 14)
-	preset_margin.add_theme_constant_override("margin_bottom", 10)
-	main_vb.add_child(preset_margin)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main_vb.add_child(scroll)
 
-	var preset_vb := VBoxContainer.new()
-	preset_vb.add_theme_constant_override("separation", 5)
-	preset_margin.add_child(preset_vb)
+	var body_margin := MarginContainer.new()
+	body_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_margin.add_theme_constant_override("margin_left", 14)
+	body_margin.add_theme_constant_override("margin_right", 14)
+	body_margin.add_theme_constant_override("margin_top", 6)
+	body_margin.add_theme_constant_override("margin_bottom", 12)
+	scroll.add_child(body_margin)
 
-	var preset_lbl := Label.new()
-	preset_lbl.text = "Quick Presets"
-	preset_lbl.add_theme_font_size_override("font_size", 11)
-	preset_lbl.add_theme_color_override("font_color", Color.html("#94a3b8"))
-	preset_vb.add_child(preset_lbl)
+	_render_page = VBoxContainer.new()
+	_render_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_render_page.add_theme_constant_override("separation", 10)
+	body_margin.add_child(_render_page)
 
-	var preset_row := HBoxContainer.new()
-	preset_row.add_theme_constant_override("separation", 6)
-	preset_vb.add_child(preset_row)
+	var test_row := HBoxContainer.new()
+	test_row.add_theme_constant_override("separation", 6)
+	_render_page.add_child(test_row)
 
-	_add_preset_btn(preset_row, "Default", func() -> void:
-		_settings.reset_defaults()
-	)
-	_add_preset_btn(preset_row, "Gentle", func() -> void:
-		_settings.reset_defaults()
-		_settings.overall_steepness = 0.80
-		_settings.cliff_coverage = 0.75
-		_settings.pass_width = 1.35
-	)
-	_add_preset_btn(preset_row, "Extreme", func() -> void:
-		_settings.reset_defaults()
-		_settings.overall_steepness = 1.25
-		_settings.cliff_coverage = 1.35
-		_settings.cliff_relief = 1.30
-	)
-	_add_preset_btn(preset_row, "Clear Sky", func() -> void:
-		_settings.fog_density = 0.55
-		_settings.side_fog_amount = 0.15
-		_settings.render_distance = 1150.0
-	)
+	_storm_test_btn = Button.new()
+	_storm_test_btn.text = "Test Wind: OFF (T)"
+	_storm_test_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_storm_test_btn.add_theme_font_size_override("font_size", 11)
+	_storm_test_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#1f242c"), Color.html("#6886a6"), 3, 10, 6))
+	_storm_test_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#29313d"), Color.html("#93b8de"), 3, 10, 6))
+	_storm_test_btn.pressed.connect(func() -> void: storm_toggle_requested.emit())
+	test_row.add_child(_storm_test_btn)
 
-	# Tabs
-	var tabs := TabContainer.new()
-	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	main_vb.add_child(tabs)
+	_chunk_debug_btn = Button.new()
+	_chunk_debug_btn.text = "Chunks: OFF"
+	_chunk_debug_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chunk_debug_btn.add_theme_font_size_override("font_size", 11)
+	_chunk_debug_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#1c2426"), Color.html("#5f8e94"), 3, 10, 6))
+	_chunk_debug_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#243134"), Color.html("#84c4cc"), 3, 10, 6))
+	_chunk_debug_btn.pressed.connect(func() -> void: chunk_debug_toggle_requested.emit())
+	test_row.add_child(_chunk_debug_btn)
 
-	_terrain_page = _make_tab_scroll(tabs, "Terrain")
-	_fog_page = _make_tab_scroll(tabs, "Atmosphere")
-	_render_page = _make_tab_scroll(tabs, "Controls & View")
-
-	# Terrain Sliders
-	_add_slider(_terrain_page, "Overall Steepness", "overall_steepness", 0.6, 1.6, 0.05, "x", "Base mountain incline across all stages.")
-	_add_slider(_terrain_page, "Steep Cliff Patches", "cliff_coverage", 0.5, 1.5, 0.05, "x", "Amount of steep climbing walls vs. slopes.")
-	_add_slider(_terrain_page, "Walkable Pass Width", "pass_width", 0.5, 1.8, 0.05, "x", "Width of winding mountain passes.")
-	_add_slider(_terrain_page, "Cliff Wall Relief", "cliff_relief", 0.4, 1.8, 0.05, "x", "Height and jaggedness of cliff bands.")
-	_add_slider(_terrain_page, "Stage Length", "stage_length_scale", 0.6, 1.6, 0.05, "x", "Elevation span of Stages II–IV.")
-
-	# Atmosphere Sliders
-	_add_slider(_fog_page, "Fog Density", "fog_density", 0.3, 2.2, 0.05, "x", "Overall atmospheric haze density.")
-	_add_slider(_fog_page, "Side Mist Amount", "side_fog_amount", 0.0, 1.5, 0.05, "", "Extra peripheral mist on left & right flanks.")
-	_add_slider(_fog_page, "Side Mist Pulse", "side_fog_pulse", 0.0, 1.0, 0.05, "", "How much side mist ebbs and flows.")
-	_add_slider(_fog_page, "Clear Center Width", "side_fog_start_angle", 0.15, 0.85, 0.02, "", "Higher = wider clear view straight ahead.")
-	_add_slider(_fog_page, "Horizon Curve", "fov_curve", 0.0, 2.0, 0.05, "x", "Panoramic bend across distant flanks.")
-
-	# Controls & View Sliders
-	_add_slider(_render_page, "Mouse Sensitivity", "mouse_sensitivity", 0.4, 2.5, 0.05, "x", "Camera look speed.")
+	_add_slider(_render_page, "Fog Density", "fog_density", 0.0, 2.0, 0.05, "x", "Overall fog density (0.0x = crystal clear, 2.0x = heavy mountain fog).")
 	_add_slider(_render_page, "Camera FOV", "base_fov", 60.0, 95.0, 1.0, "°", "Field of view angle.")
-	_add_slider(_render_page, "Render Distance", "render_distance", 400.0, 1400.0, 50.0, " m", "Draw distance & streamed mountain range.")
+	_add_slider(_render_page, "Render Distance", "render_distance", 300.0, 1400.0, 50.0, " m", "Draw distance & streamed mountain range.")
 
 	var fs_btn := Button.new()
 	fs_btn.text = "Toggle Fullscreen (F11)"
@@ -730,45 +1149,37 @@ func _build_settings_panel(root: Control) -> void:
 	)
 	_render_page.add_child(fs_btn)
 
-	# Footer Actions
-	var footer := PanelContainer.new()
-	footer.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#13171e"), Color.html("#2f3746"), 0, 14, 10))
-	main_vb.add_child(footer)
-
-	var foot_vb := VBoxContainer.new()
-	foot_vb.add_theme_constant_override("separation", 6)
-	footer.add_child(foot_vb)
-
-	var json_row := HBoxContainer.new()
-	json_row.add_theme_constant_override("separation", 6)
-	foot_vb.add_child(json_row)
-
-	_copy_btn = Button.new()
-	_copy_btn.text = "Copy JSON"
-	_copy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_copy_btn.pressed.connect(func() -> void:
-		DisplayServer.clipboard_set(_settings.to_json_string())
-		_copy_btn.text = "Copied!"
-		_copy_timer = 2.0
+	_vsync_btn = Button.new()
+	_vsync_btn.text = "VSync: ON (Monitor Cap)"
+	_vsync_btn.pressed.connect(func() -> void:
+		_settings.vsync_enabled = not _settings.vsync_enabled
+		_sync_sliders_from_settings()
+		_emit_settings_update()
 	)
-	json_row.add_child(_copy_btn)
+	_render_page.add_child(_vsync_btn)
+
+	_ground_tex_btn = Button.new()
+	_ground_tex_btn.text = "Ground Texture: ON"
+	_ground_tex_btn.pressed.connect(func() -> void:
+		_settings.terrain_texture_enabled = not _settings.terrain_texture_enabled
+		_sync_sliders_from_settings()
+		_emit_settings_update()
+	)
+	_render_page.add_child(_ground_tex_btn)
+
+	var footer := PanelContainer.new()
+	footer.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#111316"), Color.html("#4a4033"), 0, 14, 10))
+	main_vb.add_child(footer)
 
 	_reset_btn = Button.new()
 	_reset_btn.text = "Reset All"
+	_reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_reset_btn.pressed.connect(func() -> void:
 		_settings.reset_defaults()
 		_sync_sliders_from_settings()
 		_emit_settings_update()
 	)
-	json_row.add_child(_reset_btn)
-
-	var resume_btn := Button.new()
-	resume_btn.text = "Back to Mountain (Tab)"
-	resume_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	resume_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#3465a4"), Color.html("#6aa1e8"), 4, 14, 8))
-	resume_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#4278bd"), Color.html("#8bbaf5"), 4, 14, 8))
-	resume_btn.pressed.connect(func() -> void: start_requested.emit())
-	foot_vb.add_child(resume_btn)
+	footer.add_child(_reset_btn)
 
 
 func _add_preset_btn(row: HBoxContainer, label_text: String, cb: Callable) -> void:
@@ -830,7 +1241,7 @@ func _add_slider(
 
 	var val_lbl := Label.new()
 	val_lbl.add_theme_font_size_override("font_size", 12)
-	val_lbl.add_theme_color_override("font_color", Color.html("#f5ca72"))
+	val_lbl.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 	top.add_child(val_lbl)
 
 	var slider := HSlider.new()
@@ -849,7 +1260,7 @@ func _add_slider(
 		hint.text = hint_text
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		hint.add_theme_font_size_override("font_size", 11)
-		hint.add_theme_color_override("font_color", Color.html("#8c9bb0"))
+		hint.add_theme_color_override("font_color", Color.html("#9c9587"))
 		row.add_child(hint)
 
 	_slider_bindings.append({
@@ -875,6 +1286,10 @@ func _sync_sliders_from_settings() -> void:
 		var v: float = float(_settings.get(prop))
 		slider.set_value_no_signal(v)
 		val_lbl.text = _fmt_val(v, float(b["step"]), str(b["suffix"]))
+	if is_instance_valid(_vsync_btn):
+		_vsync_btn.text = "VSync: ON (Monitor Cap)" if _settings.vsync_enabled else "VSync: OFF (Uncapped)"
+	if is_instance_valid(_ground_tex_btn):
+		_ground_tex_btn.text = "Ground Texture: ON" if _settings.terrain_texture_enabled else "Ground Texture: OFF (Flat)"
 	_reset_btn.disabled = not _settings.is_modified()
 
 
