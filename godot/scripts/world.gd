@@ -121,12 +121,11 @@ func _exit_tree() -> void:
 		return
 	_shutting_down = true
 	for tid in _active_task_ids:
-		if not WorkerThreadPool.is_task_completed(tid):
-			WorkerThreadPool.wait_for_task_completion(tid)
+		WorkerThreadPool.wait_for_task_completion(tid)
 	_active_task_ids.clear()
-	if _lod_task_id != -1 and not WorkerThreadPool.is_task_completed(_lod_task_id):
+	if _lod_task_id != -1:
 		WorkerThreadPool.wait_for_task_completion(_lod_task_id)
-	_lod_task_id = -1
+		_lod_task_id = -1
 	for fn in _free_queue:
 		if is_instance_valid(fn):
 			fn.queue_free()
@@ -1027,10 +1026,13 @@ func _enqueue_chunk_async(cx: int, b: int, key: Vector2i) -> void:
 
 func update_streaming_chunks(px: float, py: float, instant: bool = false, max_budget: int = 8) -> void:
 	for i in range(_active_task_ids.size() - 1, -1, -1):
-		if WorkerThreadPool.is_task_completed(_active_task_ids[i]):
+		var tid: int = _active_task_ids[i]
+		if WorkerThreadPool.is_task_completed(tid):
+			WorkerThreadPool.wait_for_task_completion(tid)
 			_active_task_ids.remove_at(i)
 
 	if _lod_task_id != -1 and WorkerThreadPool.is_task_completed(_lod_task_id):
+		WorkerThreadPool.wait_for_task_completion(_lod_task_id)
 		_lod_task_id = -1
 	_apply_pending_distant_lod()
 
