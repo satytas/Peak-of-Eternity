@@ -1095,22 +1095,13 @@ func _build_settings_panel(root: Control) -> void:
 	close_btn.pressed.connect(func() -> void: settings_open_requested.emit(false))
 	hdr_hb.add_child(close_btn)
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	main_vb.add_child(scroll)
+	var tabs := TabContainer.new()
+	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main_vb.add_child(tabs)
 
-	var body_margin := MarginContainer.new()
-	body_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body_margin.add_theme_constant_override("margin_left", 14)
-	body_margin.add_theme_constant_override("margin_right", 14)
-	body_margin.add_theme_constant_override("margin_top", 6)
-	body_margin.add_theme_constant_override("margin_bottom", 12)
-	scroll.add_child(body_margin)
-
-	_render_page = VBoxContainer.new()
-	_render_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_render_page.add_theme_constant_override("separation", 10)
-	body_margin.add_child(_render_page)
+	_render_page = _make_tab_scroll(tabs, "General")
+	_terrain_page = _make_tab_scroll(tabs, "Terrain Lab")
 
 	var test_row := HBoxContainer.new()
 	test_row.add_theme_constant_override("separation", 6)
@@ -1126,7 +1117,7 @@ func _build_settings_panel(root: Control) -> void:
 	test_row.add_child(_storm_test_btn)
 
 	_chunk_debug_btn = Button.new()
-	_chunk_debug_btn.text = "Chunks: OFF"
+	_chunk_debug_btn.text = "Voxel LOD: OFF"
 	_chunk_debug_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chunk_debug_btn.add_theme_font_size_override("font_size", 11)
 	_chunk_debug_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#1c2426"), Color.html("#5f8e94"), 3, 10, 6))
@@ -1136,7 +1127,7 @@ func _build_settings_panel(root: Control) -> void:
 
 	_add_slider(_render_page, "Fog Density", "fog_density", 0.0, 2.0, 0.05, "x", "Overall fog density (0.0x = crystal clear, 2.0x = heavy mountain fog).")
 	_add_slider(_render_page, "Camera FOV", "base_fov", 60.0, 95.0, 1.0, "°", "Field of view angle.")
-	_add_slider(_render_page, "Render Distance", "render_distance", 300.0, 1400.0, 50.0, " m", "Draw distance & streamed mountain range.")
+	_add_slider(_render_page, "Render Distance", "render_distance", 300.0, 1400.0, 50.0, " m", "Draw distance & streamed 3D voxel mountain range.")
 
 	var fs_btn := Button.new()
 	fs_btn.text = "Toggle Fullscreen (F11)"
@@ -1166,6 +1157,27 @@ func _build_settings_panel(root: Control) -> void:
 		_emit_settings_update()
 	)
 	_render_page.add_child(_ground_tex_btn)
+
+	# --- Terrain Lab Tab (Native C++ 3D Smooth Voxel Mountain) ---
+	var lab_note := Label.new()
+	lab_note.text = "Live 3D Smooth Voxel Mountain (C++ Transvoxel) — adjust sliders to reshape the mountain in real time."
+	lab_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lab_note.add_theme_font_size_override("font_size", 11)
+	lab_note.add_theme_color_override("font_color", Color.html("#b8a98f"))
+	_terrain_page.add_child(lab_note)
+
+	_add_slider(_terrain_page, "Overall Steepness", "overall_steepness", 0.55, 1.60, 0.05, "x", "Global mountain slope angle across all 4 stages.")
+	_add_slider(_terrain_page, "Cliff Coverage", "cliff_coverage", 0.30, 1.60, 0.05, "x", "Strength of sculpted alpine ridges & climbing buttresses.")
+	_add_slider(_terrain_page, "Cliff Relief", "cliff_relief", 0.35, 1.80, 0.05, "x", "Overall 3D terrain sculpting depth & rock prominence.")
+
+	var reset_terrain_btn := Button.new()
+	reset_terrain_btn.text = "Reset Terrain Defaults"
+	reset_terrain_btn.pressed.connect(func() -> void:
+		_settings.reset_terrain_defaults()
+		_sync_sliders_from_settings()
+		_emit_settings_update()
+	)
+	_terrain_page.add_child(reset_terrain_btn)
 
 	var footer := PanelContainer.new()
 	footer.add_theme_stylebox_override("panel", _make_flat_box(Color.html("#111316"), Color.html("#4a4033"), 0, 14, 10))

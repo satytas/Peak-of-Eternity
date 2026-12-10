@@ -464,15 +464,11 @@ func update_gear(
 		rope.loose_vel *= maxf(0.0, 1.0 - 0.85 * dt)
 		rope.loose_pos += rope.loose_vel * dt
 
-		var mz_loose: float = world.get_surface_z_fast(rope.loose_pos.x, rope.loose_pos.y)
+		var loose_sdf: float = world.voxel_gen.eval_sdf(rope.loose_pos.x, rope.loose_pos.y, rope.loose_pos.z)
 		var on_rock: bool = false
-		if rope.loose_pos.z <= mz_loose + 0.14:
-			rope.loose_pos.z = mz_loose + 0.14
-			var zx_r: float = world.get_surface_z_fast(rope.loose_pos.x + 0.28, rope.loose_pos.y)
-			var zx_l: float = world.get_surface_z_fast(rope.loose_pos.x - 0.28, rope.loose_pos.y)
-			var zy_u: float = world.get_surface_z_fast(rope.loose_pos.x, rope.loose_pos.y + 0.28)
-			var zy_d: float = world.get_surface_z_fast(rope.loose_pos.x, rope.loose_pos.y - 0.28)
-			var surf_n := Vector3(-(zx_r - zx_l) / 0.56, -(zy_u - zy_d) / 0.56, 1.0).normalized()
+		if loose_sdf <= 0.14:
+			var surf_n: Vector3 = world.voxel_gen.eval_normal(rope.loose_pos.x, rope.loose_pos.y, rope.loose_pos.z, 0.35)
+			rope.loose_pos += surf_n * (0.14 - loose_sdf)
 			var v_dot_n: float = rope.loose_vel.dot(surf_n)
 			if v_dot_n < 0.0:
 				rope.loose_vel -= surf_n * v_dot_n * 1.05
@@ -575,9 +571,9 @@ func update_gear(
 
 	for i in range(1, ROPE_SEGS):
 		var pt: Vector3 = _rope_nodes[i]
-		var mz: float = world.get_surface_z_fast(pt.x, pt.y)
-		if pt.z < mz + 0.06:
-			pt.z = mz + 0.06
+		var r_sdf: float = world.voxel_gen.eval_sdf(pt.x, pt.y, pt.z)
+		if r_sdf < 0.08:
+			pt += world.voxel_gen.eval_normal(pt.x, pt.y, pt.z, 0.35) * (0.08 - r_sdf)
 		_rope_nodes[i] = pt
 
 	# Build 3D 4-sided extruded braided rope mesh

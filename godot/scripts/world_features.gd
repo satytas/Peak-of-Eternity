@@ -923,3 +923,277 @@ static func build_chunk_debug_lines_mesh(cx: int, band_idx: int, heights: Packed
 	var m := ArrayMesh.new()
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
 	return m
+
+
+static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: AscentVoxelGen) -> Dictionary:
+	var chunk_w: float = 80.0
+	var chunk_d: float = 80.0
+	var x_start: float = float(chunk_x) * chunk_w
+	var z_start: float = float(chunk_z) * chunk_d
+	var half_w: float = chunk_w * 0.5
+	var half_d: float = chunk_d * 0.5
+	var b: AscentSettings.StageBounds = vg.bounds
+
+	var y_lo_base: float = vg.compute_base_y(z_start + chunk_d)
+	var y_hi_base: float = vg.compute_base_y(z_start)
+	var y_min_est: float = y_lo_base - 65.0
+	var y_max_est: float = y_hi_base + 65.0
+	var spawn_z: float = vg.compute_base_z(4.0)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector2i(chunk_x * 31337 + 13, chunk_z * 7919 + 7))
+
+	var obstacles: Array[ObstacleData] = []
+	var shelters: Array[ShelterData] = []
+	var anchors: Array[AnchorPointData] = []
+	var tree_xforms: Array[Array] = [[], [], [], []]
+	var snag_xforms: Array[Transform3D] = []
+	var grass_xforms: Array[Transform3D] = []
+	var log_xforms: Array[Transform3D] = []
+	var boulder_xforms: Array[Array] = [[], [], [], [], [], [], [], [], []]
+	var flag_pole_xforms: Array[Transform3D] = []
+	var flag_cloth_xforms: Array[Transform3D] = []
+	var ruin_xforms: Array[Transform3D] = []
+	var fissure_verts := PackedVector3Array()
+	var fissure_norms := PackedVector3Array()
+	var fissure_uvs := PackedVector2Array()
+
+	# Stage I Cold Alpine Conifer Forest
+	if y_max_est >= -80.0 and y_min_est < b.II + 28.0:
+		for _i in 22:
+			var tx: float = x_start + rng.randf() * chunk_w
+			var tz: float = z_start + rng.randf() * chunk_d
+			var ty: float = vg.find_surface_y_at(tx, tz)
+			if ty < -80.0 or ty > b.II + 24.0:
+				continue
+			var tree_warp: float = vg.noise_macro.get_noise_3d(tx * 1.4, ty * 1.4, tz * 1.4) * 55.0
+			var tree_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 24.0, b.II + 10.0, ty + tree_warp)
+			if rng.randf() > tree_prob:
+				continue
+			var t_norm: Vector3 = vg.eval_normal(tx, ty, tz)
+			if t_norm.y < 0.72:
+				continue
+			if sqrt(tx * tx + (tz - spawn_z) * (tz - spawn_z)) < 16.0:
+				continue
+
+			var kind_roll: float = rng.randf()
+			var rot_y: float = rng.randf() * TAU
+			var alt_mod: float = 0.72 + 0.30 * tree_prob
+			var lean_x: float = (rng.randf() - 0.5) * 0.052
+			var lean_z: float = (rng.randf() - 0.5) * 0.052
+			if kind_roll < 0.42:
+				var sc0: float = (0.82 + rng.randf() * 0.88) * alt_mod
+				var h0: float = 0.84 + rng.randf() * 0.38
+				var w0: float = 0.86 + rng.randf() * 0.30
+				var tb0 := Basis.from_euler(Vector3(lean_x, rot_y, lean_z)).scaled(Vector3(sc0 * w0, sc0 * h0, sc0 * (2.0 - w0)))
+				tree_xforms[0].append(Transform3D(tb0, Vector3(tx, ty - 0.28 * sc0, tz)))
+				obstacles.append(ObstacleData.new(tx, ty, tz, 0.50 * sc0, ty + 10.0 * sc0))
+			elif kind_roll < 0.76:
+				var sc1: float = (0.80 + rng.randf() * 0.86) * alt_mod
+				var h1: float = 0.84 + rng.randf() * 0.40
+				var w1: float = 0.85 + rng.randf() * 0.32
+				var tb1 := Basis.from_euler(Vector3(lean_x, rot_y, lean_z)).scaled(Vector3(sc1 * w1, sc1 * h1, sc1 * (2.0 - w1)))
+				tree_xforms[1].append(Transform3D(tb1, Vector3(tx, ty - 0.25 * sc1, tz)))
+				obstacles.append(ObstacleData.new(tx, ty, tz, 0.42 * sc1, ty + 9.0 * sc1))
+			elif kind_roll < 0.93:
+				var sc2: float = (0.82 + rng.randf() * 0.74) * alt_mod
+				var h2: float = 0.86 + rng.randf() * 0.32
+				var tb2 := Basis.from_euler(Vector3(lean_x * 1.1, rot_y, lean_z * 1.1)).scaled(Vector3(sc2, sc2 * h2, sc2))
+				tree_xforms[2].append(Transform3D(tb2, Vector3(tx, ty - 0.24 * sc2, tz)))
+				obstacles.append(ObstacleData.new(tx, ty, tz, 0.44 * sc2, ty + 7.5 * sc2))
+			else:
+				var sc_s: float = (0.88 + rng.randf() * 0.78) * alt_mod
+				var snag_basis := Basis.from_euler(Vector3((rng.randf() - 0.5) * 0.08, rot_y, (rng.randf() - 0.5) * 0.08)).scaled(Vector3(sc_s, sc_s, sc_s))
+				snag_xforms.append(Transform3D(snag_basis, Vector3(tx, ty - 0.22 * sc_s, tz)))
+				obstacles.append(ObstacleData.new(tx, ty, tz, 0.38 * sc_s, ty + 6.0 * sc_s))
+
+	# Stage I Lush Billowing 3D Meadow Grass
+	if y_max_est >= -30.0 and y_min_est < b.II + 10.0:
+		for _gi in 240:
+			var gx: float = x_start + rng.randf() * chunk_w
+			var gz: float = z_start + rng.randf() * chunk_d
+			var gy: float = vg.find_surface_y_at(gx, gz)
+			if gy < -28.0 or gy > b.II + 4.0:
+				continue
+			var grass_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 24.0, b.II + 4.0, gy)
+			if rng.randf() > grass_prob:
+				continue
+			var slope_up: Vector3 = vg.eval_normal(gx, gy, gz)
+			if slope_up.y < 0.72:
+				continue
+			if sqrt(gx * gx + (gz - spawn_z) * (gz - spawn_z)) < 1.8:
+				continue
+
+			var slope_right: Vector3 = slope_up.cross(Vector3.FORWARD).normalized()
+			if slope_right.length_squared() < 0.01:
+				slope_right = Vector3.RIGHT
+			var slope_fwd: Vector3 = slope_right.cross(slope_up).normalized()
+			var slope_basis := Basis(slope_right, slope_up, slope_fwd)
+
+			var g_sc: float = 0.90 + rng.randf() * 0.80
+			var g_h: float = 0.65 + rng.randf() * 0.80
+			var g_basis := slope_basis.rotated(slope_up, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc * g_h, g_sc))
+			grass_xforms.append(Transform3D(g_basis, Vector3(gx, gy - 0.06, gz)))
+
+	# Stage I Fallen Conifer Logs
+	if y_max_est >= -20.0 and y_min_est < b.II + 10.0 and rng.randf() < 0.22:
+		var lx: float = x_start + rng.randf() * chunk_w
+		var lz: float = z_start + rng.randf() * chunk_d
+		var ly: float = vg.find_surface_y_at(lx, lz)
+		if ly >= -18.0 and ly <= b.II + 4.0:
+			var l_up: Vector3 = vg.eval_normal(lx, ly, lz)
+			if l_up.y >= 0.82 and sqrt(lx * lx + (lz - spawn_z) * (lz - spawn_z)) >= 18.0:
+				var sc_l: float = 0.90 + rng.randf() * 0.36
+				var yaw_l: float = rng.randf() * TAU
+				var l_right: Vector3 = l_up.cross(Vector3.FORWARD).normalized()
+				var l_fwd: Vector3 = l_right.cross(l_up).normalized()
+				var l_rot := Basis(l_right, l_up, l_fwd).rotated(l_up, yaw_l)
+				log_xforms.append(Transform3D(l_rot.scaled(Vector3(sc_l, sc_l, sc_l)), Vector3(lx, ly - 0.14 * sc_l, lz)))
+				for seg_off in [-6.0, -3.0, 0.0, 3.0, 6.0]:
+					var w_off: Vector3 = l_rot * Vector3(seg_off * sc_l, 0.0, 0.0)
+					obstacles.append(ObstacleData.new(lx + w_off.x, ly + w_off.y, lz + w_off.z, 0.36 * sc_l, ly + w_off.y + 0.46 * sc_l))
+
+	# Large Faceted Granite Boulders across all 4 stages
+	if y_max_est >= -40.0:
+		for sz_q in 2:
+			for sx_q in 2:
+				var bx: float = x_start + (float(sx_q) + rng.randf()) * half_w
+				var bz: float = z_start + (float(sz_q) + rng.randf()) * half_d
+				var by: float = vg.find_surface_y_at(bx, bz)
+				var b_chance: float = 0.08 if by < b.II + 12.0 else 0.22
+				if rng.randf() >= b_chance or by < -40.0:
+					continue
+				var b_norm: Vector3 = vg.eval_normal(bx, by, bz)
+				if b_norm.y >= 0.62 and sqrt(bx * bx + (bz - spawn_z) * (bz - spawn_z)) >= 16.0:
+					var rad: float = 1.9 + rng.randf() * 2.4
+					var b_pick: Array[int] = [0, 1, 2, 6, 7]
+					var variant: int = b_pick[rng.randi_range(0, b_pick.size() - 1)]
+					var b_pos := Vector3(bx, by - rad * 0.24, bz)
+					var b_scale := Vector3(rad * (0.9 + rng.randf() * 0.5), rad * (0.68 + rng.randf() * 0.35), rad * (0.9 + rng.randf() * 0.5))
+					var b_rot := Vector3((rng.randf() - 0.5) * 0.5, rng.randf() * TAU, (rng.randf() - 0.5) * 0.5)
+					boulder_xforms[variant].append(Transform3D(Basis.from_euler(b_rot).scaled(b_scale), b_pos))
+					obstacles.append(ObstacleData.new(bx, by, bz, rad * 0.94, by + rad * 0.65))
+
+	# Stage I Clustered Alpine Outcrops
+	if y_max_est >= -30.0 and y_min_est < b.II + 18.0:
+		for _ri in 3:
+			var stx: float = x_start + rng.randf() * chunk_w
+			var stz: float = z_start + rng.randf() * chunk_d
+			var sty: float = vg.find_surface_y_at(stx, stz)
+			if sty < -28.0 or sty > b.II + 12.0:
+				continue
+			if vg.eval_normal(stx, sty, stz).y < 0.70 or sqrt(stx * stx + (stz - spawn_z) * (stz - spawn_z)) < 12.0:
+				continue
+			var s_var: int = rng.randi_range(3, 8)
+			var s_rad: float = 0.85 + rng.randf() * 1.35
+			var s_scale := Vector3(s_rad * (0.95 + rng.randf() * 0.45), s_rad * (0.62 if (s_var == 3 or s_var == 6) else (0.82 + rng.randf() * 0.32)), s_rad * (0.95 + rng.randf() * 0.45))
+			var s_rot := Vector3((rng.randf() - 0.5) * 0.22, rng.randf() * TAU, (rng.randf() - 0.5) * 0.22)
+			boulder_xforms[s_var].append(Transform3D(Basis.from_euler(s_rot).scaled(s_scale), Vector3(stx, sty - s_rad * 0.24, stz)))
+			if s_rad > 1.15:
+				obstacles.append(ObstacleData.new(stx, sty, stz, s_rad * 0.85, sty + s_rad * (0.42 if (s_var == 3 or s_var == 6) else 0.72)))
+
+	# Expedition Marker Flags (Stage II-III)
+	if y_max_est >= b.II + 20.0 and y_min_est < b.IV:
+		for sz_q in 2:
+			for sx_q in 2:
+				if rng.randf() >= 0.08:
+					continue
+				var fx: float = x_start + (float(sx_q) + rng.randf()) * half_w
+				var fz: float = z_start + (float(sz_q) + rng.randf()) * half_d
+				var fy: float = vg.find_surface_y_at(fx, fz)
+				if fy < b.II + 20.0 or fy >= b.IV or vg.eval_normal(fx, fy, fz).y < 0.55:
+					continue
+				var f_basis := Basis.from_euler(Vector3(0.0, rng.randf() * TAU, (rng.randf() - 0.5) * 0.2))
+				var f_pos := Vector3(fx, fy - 0.12, fz)
+				flag_pole_xforms.append(Transform3D(f_basis, f_pos))
+				flag_cloth_xforms.append(Transform3D(f_basis, f_pos + f_basis * Vector3(0.0, 3.15, 0.0)))
+
+	# Stage IV Monoliths / Ruins
+	if y_max_est >= b.IV + 20.0:
+		for sz_q in 2:
+			for sx_q in 2:
+				if rng.randf() >= 0.055:
+					continue
+				var rx_ruin: float = x_start + (float(sx_q) + rng.randf()) * half_w
+				var rz_ruin: float = z_start + (float(sz_q) + rng.randf()) * half_d
+				var ry_ruin: float = vg.find_surface_y_at(rx_ruin, rz_ruin)
+				if ry_ruin < b.IV + 20.0 or vg.eval_normal(rx_ruin, ry_ruin, rz_ruin).y < 0.45:
+					continue
+				var visible_h: float = 10.5 + rng.randf() * 8.0
+				var w_scale: float = 2.6 + rng.randf() * 1.5
+				var embed_depth: float = 6.5
+				var total_h: float = visible_h + embed_depth
+				var r_rot := Vector3((rng.randf() - 0.5) * 0.08, rng.randf() * TAU, (rng.randf() - 0.5) * 0.08)
+				ruin_xforms.append(Transform3D(Basis.from_euler(r_rot).scaled(Vector3(w_scale, total_h, w_scale)), Vector3(rx_ruin, ry_ruin - embed_depth, rz_ruin)))
+				obstacles.append(ObstacleData.new(rx_ruin, ry_ruin, rz_ruin, w_scale * 0.58, ry_ruin + visible_h * 0.9))
+
+	# Stage II+ Climbing Anchor Fissures (3D SDF-projected decals on steep rock!)
+	if y_max_est >= b.II - 12.0:
+		var cell_w: float = chunk_w / 3.0
+		var cell_d: float = chunk_d / 3.0
+		for sz_cell in 3:
+			for sx_cell in 3:
+				var ax: float = x_start + (float(sx_cell) + lerpf(0.22, 0.78, rng.randf())) * cell_w
+				var az: float = z_start + (float(sz_cell) + lerpf(0.22, 0.78, rng.randf())) * cell_d
+				var ay: float = vg.find_surface_y_at(ax, az)
+				if ay < b.II - 4.0:
+					continue
+				var a_norm: Vector3 = vg.eval_normal(ax, ay, az)
+				if a_norm.y < 0.05 or a_norm.y > 0.72:
+					continue
+				if rng.randf() > 0.65:
+					continue
+				var p0 := Vector3(ax, ay, az)
+				anchors.append(AnchorPointData.new(p0, a_norm))
+
+				var ref_up := Vector3.RIGHT if absf(a_norm.y) > 0.95 else Vector3.UP
+				var tang_x: Vector3 = ref_up.cross(a_norm).normalized()
+				var tang_y: Vector3 = a_norm.cross(tang_x).normalized()
+				var roll_a: float = (rng.randf() - 0.5) * 0.85
+				var cr: float = cos(roll_a)
+				var sr: float = sin(roll_a)
+				var rx_dir: Vector3 = tang_x * cr + tang_y * sr
+				var ry_dir: Vector3 = -tang_x * sr + tang_y * cr
+
+				var patch_pts: Array[Vector3] = []
+				var patch_uvs: Array[Vector2] = []
+				var half_s: float = 0.50
+				for gr in 3:
+					var fv: float = float(gr) * 0.5
+					var oy: float = (fv - 0.5) * 2.0 * half_s
+					for gc in 3:
+						var fu: float = float(gc) * 0.5
+						var ox: float = (fu - 0.5) * 2.0 * half_s
+						var p_try: Vector3 = p0 + rx_dir * ox + ry_dir * oy + a_norm * 1.2
+						var hit: Dictionary = vg.raycast_sdf(p_try, -a_norm, 2.8)
+						var p_surf: Vector3 = (hit["pos"] as Vector3) if not hit.is_empty() else (p0 + rx_dir * ox + ry_dir * oy)
+						patch_pts.append(p_surf + a_norm * 0.06)
+						patch_uvs.append(Vector2(fu, 1.0 - fv))
+
+				for gr in 2:
+					for gc in 2:
+						var i00: int = gr * 3 + gc
+						var i10: int = i00 + 1
+						var i01: int = i00 + 3
+						var i11: int = i01 + 1
+						for tri_i in [i00, i01, i10, i10, i01, i11]:
+							fissure_verts.append(patch_pts[tri_i])
+							fissure_norms.append(a_norm)
+							fissure_uvs.append(patch_uvs[tri_i])
+
+	return {
+		"obstacles": obstacles,
+		"shelters": shelters,
+		"anchors": anchors,
+		"tree_xforms": tree_xforms,
+		"snag_xforms": snag_xforms,
+		"grass_xforms": grass_xforms,
+		"log_xforms": log_xforms,
+		"boulder_xforms": boulder_xforms,
+		"flag_pole_xforms": flag_pole_xforms,
+		"flag_cloth_xforms": flag_cloth_xforms,
+		"ruin_xforms": ruin_xforms,
+		"fissure_verts": fissure_verts,
+		"fissure_norms": fissure_norms,
+		"fissure_uvs": fissure_uvs,
+	}

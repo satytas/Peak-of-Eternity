@@ -493,7 +493,7 @@ func step_car(
 	# 4. Adaptive Sub-stepped Crawler Physics (1 step at 40+ FPS, 2 substeps only on low-FPS frames)
 	var substeps: int = 1 if dt <= 0.025 else 2
 	var hdt: float = dt / float(substeps)
-	var cached_obs: Array[AscentWorldFeatures.ObstacleData] = world.get_nearby_obstacles(pos.x, pos.y)
+	var cached_obs: Array[AscentWorldFeatures.ObstacleData] = world.get_nearby_obstacles(pos.x, pos.y, pos.z)
 	var fwd_dir_2d := Vector3(-sin(car_yaw), 0.0, -cos(car_yaw))
 	var signed_fwd_speed: float = vel.x * fwd_dir_2d.x + vel.z * fwd_dir_2d.z
 	braking_or_reverse = eff_fwd < -0.10 or (absf(eff_fwd) > 0.10 and signf(eff_fwd) != signf(signed_fwd_speed) and absf(signed_fwd_speed) > 1.5)
@@ -981,18 +981,7 @@ func _update_visual_transform(_dt: float, time_sec: float) -> void:
 
 
 func _is_cam_point_blocked(pt: Vector3, world: MountainWorld) -> bool:
-	var wz: float = maxf(
-		world.get_surface_z_fast(pt.x, pt.y),
-		maxf(
-			world.get_surface_z_fast(pt.x - 0.30, pt.y),
-			world.get_surface_z_fast(pt.x + 0.30, pt.y)
-		)
-	)
-	if pt.z < wz + 0.52:
-		return true
-	var gh: Dictionary = world.query_ground_at(pt.x, pt.y + 1.8, pt.z)
-	var gy: float = float(gh["y"])
-	if gy > -INF and pt.y < gy + 0.52:
+	if world.voxel_gen != null and world.voxel_gen.eval_sdf(pt.x, pt.y, pt.z) < 0.58:
 		return true
 	return false
 

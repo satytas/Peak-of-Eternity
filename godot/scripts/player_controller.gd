@@ -186,9 +186,7 @@ func setup(
 	if not _load_session():
 		px = 0.0
 		pz = world.get_mountain_z_at(px, 4.0) + 3.0
-		var start_ground: Dictionary = world.query_ground_at(px, 8.0, pz)
-		var gy: float = float(start_ground["y"])
-		py = gy if gy > -INF else 3.5
+		py = world.get_surface_y_fast(px, pz, 4.0) + 0.15
 		peak_air_y = py
 	_climb_ctrl.reset(py)
 	_prev_px = px
@@ -196,7 +194,7 @@ func setup(
 	_prev_pz = pz
 	_player_speed_mps = 0.0
 
-	world.update_streaming_chunks(px, py, true, 16)
+	world.update_streaming_chunks(px, py, true, 16, pz)
 	_sync_camera_transform()
 	_emit_hud_immediate()
 
@@ -298,29 +296,24 @@ func _load_session() -> bool:
 	dev_speed_idx = clampi(int(d.get("dev_speed_idx", 0)), 0, dev_speeds.size() - 1)
 
 	var surf_z: float = world.get_mountain_z_at(px, py)
-	if stage_remapped or is_nan(saved_pz) or saved_pz < surf_z + 1.2 or absf(saved_pz - surf_z) > 120.0:
+	if stage_remapped or is_nan(saved_pz) or absf(saved_pz - surf_z) > 220.0:
 		pz = surf_z + 3.0
 		if not (dev_active and dev_fly):
-			var gh: Dictionary = world.query_ground_at(px, py + 8.0, pz)
-			var gy: float = float(gh["y"])
-			if gy > -INF:
-				py = gy + 0.35
+			py = world.get_surface_y_fast(px, pz, py) + 0.35
 	else:
-		pz = maxf(saved_pz, surf_z + 1.2)
+		pz = saved_pz
 		if not (dev_active and dev_fly):
-			var gh2: Dictionary = world.query_ground_at(px, py + 4.0, pz)
-			var gy2: float = float(gh2["y"])
-			if gy2 > -INF and absf(gy2 - py) < 6.0:
-				py = maxf(py, gy2 + 0.15)
+			var surf_y: float = world.get_surface_y_fast(px, pz, py)
+			if py < surf_y + 0.10 or absf(surf_y - py) < 8.0:
+				py = maxf(py, surf_y + 0.15)
 
 	peak_air_y = py
 	var want_in_car: bool = bool(d.get("in_car", false))
 	var want_rover: bool = bool(d.get("rover_spawned", false)) or want_in_car
 	if want_rover and rover != null:
 		var rx: float = px if (want_in_car or stage_remapped) else float(d.get("rover_x", px))
-		var ry: float = py if (want_in_car or stage_remapped) else float(d.get("rover_y", py))
-		var r_surf_z: float = world.get_mountain_z_at(rx, ry)
-		var rz: float = (pz if (want_in_car or stage_remapped) else maxf(float(d.get("rover_z", r_surf_z + 2.5)), r_surf_z + 1.5))
+		var rz: float = pz if (want_in_car or stage_remapped) else float(d.get("rover_z", pz))
+		var ry: float = py if (want_in_car or stage_remapped) else maxf(float(d.get("rover_y", py)), world.get_surface_y_fast(rx, rz, py) + 0.25)
 		var ryaw: float = float(d.get("rover_yaw", yaw))
 		rover.warp_to(rx, ry, rz, ryaw)
 		rover.headlights_on = bool(d.get("rover_headlights", false))
@@ -353,32 +346,27 @@ func update_settings(next: AscentSettings) -> void:
 		)
 
 	if terrain_changed:
-		world.update_settings(settings, false, px, py)
+		world.update_settings(settings, false, px, py, pz)
 		_rebuild_timer.start()
 	elif render_dist_changed:
-		world.update_settings(settings, false, px, py)
-		world.update_streaming_chunks(px, py, false, 10)
+		world.update_settings(settings, false, px, py, pz)
+		world.update_streaming_chunks(px, py, false, 10, pz)
 	else:
-		world.update_settings(settings, false, px, py)
+		world.update_settings(settings, false, px, py, pz)
 
 
 func _on_rebuild_timeout() -> void:
-	world.rebuild_all_chunks(px, py)
+	world.rebuild_all_chunks(px, py, pz)
 	if not (dev_active and dev_fly):
 		left_pick.planted = false
 		right_pick.planted = false
-		var wall_z: float = world.get_mountain_z_at(px, py)
-		if pz < wall_z + 1.4:
-			pz = wall_z + 2.4
-		var g_hit: Dictionary = world.query_ground_at(px, py + 4.0, pz)
-		var gy: float = float(g_hit["y"])
-		if gy > -INF and gy > py - 2.0:
-			py = gy + 0.1
-			vy = 0.0
-			grounded = true
-			peak_air_y = py
+		var surf_y: float = world.get_surface_y_fast(px, pz, py)
+		py = surf_y + 0.25
+		vy = 0.0
+		grounded = true
+		peak_air_y = py
 		if in_car and rover != null:
-			rover.warp_to(px, py, pz, rover.car_yaw)
+			rover.warp_to(px, py + 0.15, pz, rover.car_yaw)
 
 
 func start_game() -> void:
@@ -436,8 +424,8 @@ func toggle_test_storm() -> void:
 
 func toggle_chunk_debug() -> void:
 	var next_vis: bool = not world.chunk_debug_visible
-	world.set_chunk_debug_visible(next_vis, px, py)
-	badge_triggered.emit("Chunk Grid: ON (80m Chunks + Stage Lines)" if next_vis else "Chunk Grid: OFF")
+	world.set_chunk_debug_visible(next_vis, px, py, pz)
+	badge_triggered.emit("Voxel LOD Debug: ON" if next_vis else "Voxel LOD Debug: OFF")
 	_emit_hud_immediate()
 
 
@@ -449,12 +437,12 @@ func cycle_current_stage_fog() -> void:
 	if elev < b.II:
 		settings.stage1_fog_mode = (settings.stage1_fog_mode + 1) % 4
 		settings.save_to_disk()
-		world.update_settings(settings, false, px, py)
+		world.update_settings(settings, false, px, py, pz)
 		badge_triggered.emit("Stage I Fog: %s" % s1_names[settings.stage1_fog_mode])
 	elif elev < b.III:
 		settings.stage2_fog_mode = (settings.stage2_fog_mode + 1) % 4
 		settings.save_to_disk()
-		world.update_settings(settings, false, px, py)
+		world.update_settings(settings, false, px, py, pz)
 		badge_triggered.emit("Stage II Fog: %s" % s2_names[settings.stage2_fog_mode])
 	else:
 		badge_triggered.emit("Stage III–IV has 0% Fog (Uses Sea of Clouds)")
@@ -466,9 +454,7 @@ func warp_to_stage(stage_num: int) -> void:
 	var target_ys: Array[float] = [4.0, b.II + 12.0, b.III + 12.0, b.IV + 12.0]
 	var wy: float = target_ys[clampi(stage_num - 1, 0, target_ys.size() - 1)]
 	var wz: float = world.get_mountain_z_at(px, wy) + 3.0
-	var g_hit: Dictionary = world.query_ground_at(px, wy + 5.0, wz)
-	var gy: float = float(g_hit["y"])
-	py = gy + 0.5 if gy > -INF else wy + 1.5
+	py = world.get_surface_y_fast(px, wz, wy) + 0.45
 	pz = wz
 	_prev_px = px
 	_prev_py = py
@@ -487,7 +473,7 @@ func warp_to_stage(stage_num: int) -> void:
 	_rope_ctrl.reset_rope_state(rope, gear)
 	if in_car and rover != null:
 		rover.warp_to(px, py, pz, yaw)
-	world.update_streaming_chunks(px, py, true, 16)
+	world.update_streaming_chunks(px, py, true, 16, pz)
 	save_session()
 	_emit_hud_immediate()
 
@@ -563,9 +549,7 @@ func _respawn_at_base() -> void:
 		audio.update_car_engine(false, 0.0, 0.0, false, false)
 	px = 0.0
 	pz = world.get_mountain_z_at(px, 4.0) + 3.0
-	var start_ground: Dictionary = world.query_ground_at(px, 8.0, pz)
-	var gy: float = float(start_ground["y"])
-	py = gy if gy > -INF else 3.5
+	py = world.get_surface_y_fast(px, pz, 4.0) + 0.15
 	_prev_px = px
 	_prev_py = py
 	_prev_pz = pz
@@ -584,7 +568,7 @@ func _respawn_at_base() -> void:
 	right_pick.planted = false
 	_climb_ctrl.reset(py)
 	_rope_ctrl.reset_rope_state(rope, gear)
-	world.update_streaming_chunks(px, py, true, 16)
+	world.update_streaming_chunks(px, py, true, 16, pz)
 	save_session()
 	badge_triggered.emit("Critical Fall — Returned to Timberline Base (Best: %.1f m)" % best_elevation)
 	_emit_hud_immediate()
@@ -1111,7 +1095,7 @@ func _process(delta: float) -> void:
 			vz = float(wall_res["vz"])
 
 			var obstacle_support_y: float = -INF
-			for o in world.get_nearby_obstacles(px, py):
+			for o in world.get_nearby_obstacles(px, py, pz):
 				var dx_o: float = px - o.x
 				var dz_o: float = pz - o.z
 				var dist_sq_o: float = dx_o * dx_o + dz_o * dz_o
@@ -1226,7 +1210,7 @@ func _process(delta: float) -> void:
 			world, storm_strength, storm_dir_x, storm_dir_z
 		)
 	var chunk_budget: int = 28 if (dev_active and dev_fly) else (24 if in_car else 16)
-	world.update_streaming_chunks(px, py, false, chunk_budget)
+	world.update_streaming_chunks(px, py, false, chunk_budget, pz)
 	_session_save_accum += dt
 	if _session_save_accum >= 2.5:
 		_session_save_accum = 0.0
@@ -1266,16 +1250,14 @@ func _sync_camera_transform(dt: float = 0.016) -> void:
 	var bob_offset: float = sin(bob_phase) * 0.04 if (grounded and not dev_fly and not any_planted and horiz_v > 1.3) else 0.0
 
 	var eye_y: float = py + EYE_HEIGHT + crouch_offset + bob_offset
-	var cam_z: float = pz
-	if not (dev_active and dev_fly):
-		var max_wall_z: float = world.get_surface_z_fast(px, eye_y)
-		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px - 0.22, eye_y))
-		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px + 0.22, eye_y))
-		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px, eye_y + 0.16))
-		max_wall_z = maxf(max_wall_z, world.get_surface_z_fast(px, eye_y - 0.16))
-		cam_z = maxf(pz, max_wall_z + 0.30)
+	var cam_pos := Vector3(px, eye_y, pz)
+	if not (dev_active and dev_fly) and world != null and world.voxel_gen != null:
+		var cam_sdf: float = world.voxel_gen.eval_sdf(cam_pos.x, cam_pos.y, cam_pos.z)
+		if cam_sdf < 0.34:
+			var cn: Vector3 = world.voxel_gen.eval_normal(cam_pos.x, cam_pos.y, cam_pos.z, 0.4)
+			cam_pos += cn * (0.34 - cam_sdf)
 
-	camera.position = Vector3(px, eye_y, cam_z)
+	camera.position = cam_pos
 	camera.rotation = Vector3(pitch + pitch_punch, yaw, cam_roll)
 
 
@@ -1310,7 +1292,7 @@ func _emit_hud(
 	elif rope.loose:
 		action_prog = rope.reel_scroll
 
-	var chunk_pos: Vector2i = world.get_chunk_coords_at(px, py)
+	var chunk_pos: Vector2i = world.get_chunk_coords_at(px, py, pz)
 	var car_near: bool = rover != null and rover.deployed and Vector3(px - rover.pos.x, py - rover.pos.y, pz - rover.pos.z).length() <= 9.0
 	hud_updated.emit({
 		"elevation": maxf(0.0, py),

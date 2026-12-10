@@ -68,12 +68,16 @@ func clone() -> AscentSettings:
 	return s
 
 
-func reset_defaults() -> void:
+func reset_terrain_defaults() -> void:
 	overall_steepness = 1.0
 	cliff_coverage = 1.0
 	pass_width = 1.0
 	cliff_relief = 1.0
 	stage_length_scale = 1.0
+
+
+func reset_defaults() -> void:
+	reset_terrain_defaults()
 	fog_density = 1.0
 	side_fog_amount = 0.35
 	side_fog_pulse = 0.45

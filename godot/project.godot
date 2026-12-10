@@ -29,3 +29,86 @@ window/stretch/aspect="expand"
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
 anti_aliasing/quality/msaa_3d=1
 environment/defaults/default_clear_color=Color(0.603922, 0.721569, 0.831373, 1)
+
+[shader_globals]
+
+g_cam_pos={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
+g_cam_right={
+"type": "vec2",
+"value": Vector2(1, 0)
+}
+g_side_fog_strength={
+"type": "float",
+"value": 0.35
+}
+g_side_fog_start_angle={
+"type": "float",
+"value": 0.36
+}
+g_fog_color={
+"type": "color",
+"value": Color(0.604, 0.722, 0.831, 1)
+}
+g_fog_density={
+"type": "float",
+"value": 0.0024
+}
+g_render_distance={
+"type": "float",
+"value": 850.0
+}
+g_horizon_fade_start={
+"type": "float",
+"value": 0.56
+}
+g_approach_fog={
+"type": "float",
+"value": 0.0
+}
+g_sky_top_color={
+"type": "color",
+"value": Color(0.345, 0.576, 0.82, 1)
+}
+g_sky_curve={
+"type": "float",
+"value": 0.16
+}
+g_mist_lit_color={
+"type": "color",
+"value": Color(0.86, 0.91, 0.96, 1)
+}
+g_mist_shadow_color={
+"type": "color",
+"value": Color(0.5, 0.62, 0.75, 1)
+}
+g_cloud_top={
+"type": "float",
+"value": 1760.0
+}
+g_above_cloud_fog={
+"type": "float",
+"value": 0.0
+}
+g_night_mix={
+"type": "float",
+"value": 0.0
+}
+g_stage2_y={
+"type": "float",
+"value": 96.0
+}
+g_stage3_y={
+"type": "float",
+"value": 800.0
+}
+g_stage4_y={
+"type": "float",
+"value": 1600.0
+}
+g_terrain_tex_enabled={
+"type": "float",
+"value": 1.0
+}

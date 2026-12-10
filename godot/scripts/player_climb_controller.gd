@@ -221,7 +221,10 @@ func step_climbing(
 			if pick_wind_drag > 0.0:
 				left_pick.x += storm_dir_x * pick_wind_drag * dt
 				left_pick.y -= pick_wind_drag * (0.20 if both_picks_planted else 0.32) * dt
-			left_pick.z = world.get_surface_z_fast(left_pick.x, left_pick.y)
+			var lsdf: float = world.voxel_gen.eval_sdf(left_pick.x, left_pick.y, left_pick.z)
+			if absf(lsdf) > 0.02:
+				var ln: Vector3 = world.voxel_gen.eval_normal(left_pick.x, left_pick.y, left_pick.z, 0.4)
+				left_pick.x -= ln.x * lsdf; left_pick.y -= ln.y * lsdf; left_pick.z -= ln.z * lsdf
 			left_sliding = (l_steep and pick_slip_rate > 0.02) or pick_wind_drag > 0.10
 		if r_active:
 			var r_steep: bool = right_pick.ny < MAX_WALK_NY
@@ -230,7 +233,10 @@ func step_climbing(
 			if pick_wind_drag > 0.0:
 				right_pick.x += storm_dir_x * pick_wind_drag * dt
 				right_pick.y -= pick_wind_drag * (0.20 if both_picks_planted else 0.32) * dt
-			right_pick.z = world.get_surface_z_fast(right_pick.x, right_pick.y)
+			var rsdf: float = world.voxel_gen.eval_sdf(right_pick.x, right_pick.y, right_pick.z)
+			if absf(rsdf) > 0.02:
+				var rn: Vector3 = world.voxel_gen.eval_normal(right_pick.x, right_pick.y, right_pick.z, 0.4)
+				right_pick.x -= rn.x * rsdf; right_pick.y -= rn.y * rsdf; right_pick.z -= rn.z * rsdf
 			right_sliding = (r_steep and pick_slip_rate > 0.02) or pick_wind_drag > 0.10
 
 	if left_sliding or right_sliding:
@@ -329,14 +335,12 @@ func step_climbing(
 		var target_ax: float = ax + climb_aim_x
 		var target_ay: float = minf(ay, climb_lift_goal_y)
 
-		var target_surf_z: float = maxf(
-			world.get_surface_z_fast(target_ax, n_py + 0.35),
-			maxf(
-				world.get_surface_z_fast(target_ax, maxf(n_py + 1.05, target_ay + 1.05)),
-				world.get_surface_z_fast(target_ax, n_py + EYE_HEIGHT)
-			)
-		)
-		az = maxf(az, target_surf_z + PLAYER_RADIUS * 1.08)
+		var t_sdf: float = world.voxel_gen.eval_sdf(target_ax, maxf(n_py + 1.05, target_ay + 1.05), az)
+		if t_sdf < PLAYER_RADIUS * 1.12:
+			var tn: Vector3 = world.voxel_gen.eval_normal(target_ax, maxf(n_py + 1.05, target_ay + 1.05), az, 0.5)
+			var push_t: float = PLAYER_RADIUS * 1.12 - t_sdf
+			target_ax += tn.x * push_t
+			az += tn.z * push_t
 
 		var dy_climb: float = target_ay - n_py
 		var desired_vx: float = (target_ax - n_px) * 5.8 + storm_dir_x * pick_wind_drag * 1.25
@@ -387,15 +391,15 @@ func step_climbing(
 			n_px += (n_vx * dt) * 0.5
 			n_py += (n_vy * dt) * 0.5
 			n_pz += (n_vz * dt) * 0.5
-			var clamp_z: float = maxf(
-				world.get_surface_z_fast(n_px, n_py + 0.35),
-				maxf(
-					world.get_surface_z_fast(n_px, n_py + 1.1),
-					world.get_surface_z_fast(n_px, n_py + EYE_HEIGHT)
-				)
-			) + PLAYER_RADIUS * 1.04
-			if n_pz < clamp_z:
-				n_pz = clamp_z
+			for ch_y in [0.55, 1.35]:
+				var csdf: float = world.voxel_gen.eval_sdf(n_px, n_py + ch_y, n_pz)
+				if csdf < PLAYER_RADIUS * 1.04:
+					var cn_s: Vector3 = world.voxel_gen.eval_normal(n_px, n_py + ch_y, n_pz, 0.5)
+					var pen_s: float = PLAYER_RADIUS * 1.04 - csdf
+					n_px += cn_s.x * pen_s
+					n_pz += cn_s.z * pen_s
+					if cn_s.y < -0.2:
+						n_py += cn_s.y * pen_s
 
 	if rope.active and not rope.loose:
 		var climb_dist: float = Vector3(n_px - rope.ax, n_py + 0.92 - rope.ay, n_pz - rope.az).length()

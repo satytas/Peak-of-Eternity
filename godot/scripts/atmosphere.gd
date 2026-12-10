@@ -829,6 +829,29 @@ func update_atmosphere(
 			b_mm.set_instance_transform(bi, Transform3D(b_rot, b_pos))
 
 	var foliage_wind: float = 0.22 + 0.16 * wave_a
+
+	# Update global shader uniforms so instanced VoxelLodTerrain chunk materials stay 100% live every frame
+	RenderingServer.global_shader_parameter_set("g_cam_pos", cam_pos)
+	RenderingServer.global_shader_parameter_set("g_cam_right", cam_right)
+	RenderingServer.global_shader_parameter_set("g_side_fog_strength", side_fog_strength)
+	RenderingServer.global_shader_parameter_set("g_side_fog_start_angle", settings.side_fog_start_angle)
+	RenderingServer.global_shader_parameter_set("g_fog_color", fog_color)
+	RenderingServer.global_shader_parameter_set("g_fog_density", density)
+	RenderingServer.global_shader_parameter_set("g_render_distance", settings.render_distance)
+	RenderingServer.global_shader_parameter_set("g_horizon_fade_start", horizon_fade_start)
+	RenderingServer.global_shader_parameter_set("g_approach_fog", approach_fog)
+	RenderingServer.global_shader_parameter_set("g_sky_top_color", sky_top)
+	RenderingServer.global_shader_parameter_set("g_sky_curve", cur_sky_curve)
+	RenderingServer.global_shader_parameter_set("g_mist_lit_color", mist_lit_col)
+	RenderingServer.global_shader_parameter_set("g_mist_shadow_color", mist_shadow_col)
+	RenderingServer.global_shader_parameter_set("g_cloud_top", cloud_top)
+	RenderingServer.global_shader_parameter_set("g_above_cloud_fog", night_mix)
+	RenderingServer.global_shader_parameter_set("g_night_mix", night_mix)
+	RenderingServer.global_shader_parameter_set("g_stage2_y", bounds.II)
+	RenderingServer.global_shader_parameter_set("g_stage3_y", bounds.III)
+	RenderingServer.global_shader_parameter_set("g_stage4_y", bounds.IV)
+	RenderingServer.global_shader_parameter_set("g_terrain_tex_enabled", 1.0 if settings.terrain_texture_enabled else 0.0)
+
 	for mat in shared_materials:
 		mat.set_shader_parameter("u_cam_pos", cam_pos)
 		mat.set_shader_parameter("u_cam_right", cam_right)
