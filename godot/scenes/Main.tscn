@@ -25,9 +25,10 @@ background_mode = 2
 background_color = Color(0.603922, 0.721569, 0.831373, 1)
 sky = SubResource("Sky_jlsqs")
 ambient_light_source = 3
-ambient_light_energy = 0.86
+ambient_light_energy = 0.88
 reflected_light_source = 2
 tonemap_mode = 3
+tonemap_exposure = 1.03
 tonemap_white = 4.0
 
 [node name="Main" type="Node3D"]
@@ -40,9 +41,9 @@ script = ExtResource("2_atmo")
 environment = SubResource("Environment_q8u5g")
 
 [node name="SunLight" type="DirectionalLight3D" parent="Atmosphere"]
-transform = Transform3D(0.588172, -0.63149, 0.505247, 0, 0.624736, 0.780836, -0.808736, -0.459266, 0.367452, 110, 170, 80)
-light_color = Color(1, 0.901961, 0.768627, 1)
-light_energy = 1.08
+transform = Transform3D(0.578355, -0.486418, 0.654906, 0, 0.802793, 0.596258, -0.815785, -0.344849, 0.464299, 134, 122, 95)
+light_color = Color(1, 0.878431, 0.705882, 1)
+light_energy = 1.16
 shadow_enabled = true
 shadow_bias = 0.16
 shadow_normal_bias = 2.4

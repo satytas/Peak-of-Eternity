@@ -851,6 +851,7 @@ func update_atmosphere(
 	RenderingServer.global_shader_parameter_set("g_stage3_y", bounds.III)
 	RenderingServer.global_shader_parameter_set("g_stage4_y", bounds.IV)
 	RenderingServer.global_shader_parameter_set("g_terrain_tex_enabled", 1.0 if settings.terrain_texture_enabled else 0.0)
+	RenderingServer.global_shader_parameter_set("g_poly_faceting", settings.poly_faceting)
 
 	for mat in shared_materials:
 		mat.set_shader_parameter("u_cam_pos", cam_pos)

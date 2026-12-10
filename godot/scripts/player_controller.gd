@@ -6,6 +6,7 @@ signal stage_changed(idx: int, sub: String, title: String)
 signal badge_triggered(text: String)
 signal impact_flashed()
 signal help_toggled()
+signal terrain_lab_escape()
 
 const PLAYER_RADIUS: float = 0.42
 const EYE_HEIGHT: float = 1.65
@@ -73,6 +74,7 @@ var dev_speeds: Array[float] = [1.0, 4.0, 12.0]
 var is_active: bool = false
 var has_started: bool = false
 var settings_open: bool = false
+var terrain_lab_open: bool = false
 
 var current_stage_idx: int = -1
 var last_in_range: bool = false
@@ -333,6 +335,18 @@ func update_settings(next: AscentSettings) -> void:
 		or not is_equal_approx(next.pass_width, settings.pass_width)
 		or not is_equal_approx(next.cliff_relief, settings.cliff_relief)
 		or not is_equal_approx(next.stage_length_scale, settings.stage_length_scale)
+		or next.terrain_seed != settings.terrain_seed
+		or not is_equal_approx(next.hill_height, settings.hill_height)
+		or not is_equal_approx(next.hill_scale, settings.hill_scale)
+		or not is_equal_approx(next.ridge_sharpness, settings.ridge_sharpness)
+		or not is_equal_approx(next.terrace_strength, settings.terrace_strength)
+		or not is_equal_approx(next.surface_roughness, settings.surface_roughness)
+		or not is_equal_approx(next.pass_flatness, settings.pass_flatness)
+		or not is_equal_approx(next.canyon_strength, settings.canyon_strength)
+		or not is_equal_approx(next.canyon_width, settings.canyon_width)
+		or not is_equal_approx(next.canyon_winding, settings.canyon_winding)
+		or not is_equal_approx(next.cave_frequency, settings.cave_frequency)
+		or not is_equal_approx(next.stage_contrast, settings.stage_contrast)
 	)
 	var render_dist_changed: bool = not is_equal_approx(next.render_distance, settings.render_distance)
 	var vsync_changed: bool = next.vsync_enabled != settings.vsync_enabled
@@ -399,6 +413,17 @@ func set_settings_open(open: bool) -> void:
 		start_game()
 	else:
 		_emit_hud_immediate()
+
+
+func set_terrain_lab_open(open: bool) -> void:
+	terrain_lab_open = open
+	if world != null:
+		world.visible = not open
+	if atmosphere != null:
+		atmosphere.visible = not open
+	if open:
+		settings_open = true
+		pause_game()
 
 
 func toggle_test_storm() -> void:
@@ -646,7 +671,9 @@ func _input(event: InputEvent) -> void:
 
 	if event.is_action_pressed("toggle_settings"):
 		get_viewport().set_input_as_handled()
-		if settings_open:
+		if terrain_lab_open:
+			terrain_lab_escape.emit()
+		elif settings_open:
 			start_game()
 		else:
 			set_settings_open(true)
@@ -655,6 +682,12 @@ func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_help"):
 		get_viewport().set_input_as_handled()
 		help_toggled.emit()
+		return
+
+	if terrain_lab_open:
+		if event.is_action_pressed("ui_cancel"):
+			get_viewport().set_input_as_handled()
+			terrain_lab_escape.emit()
 		return
 
 	if settings_open:

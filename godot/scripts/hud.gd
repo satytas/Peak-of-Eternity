@@ -8,6 +8,7 @@ signal storm_toggle_requested()
 signal chunk_debug_toggle_requested()
 signal stage_fog_toggle_requested()
 signal car_toggle_requested()
+signal terrain_lab_open_requested(open: bool)
 
 
 class AscentHudCanvas extends Control:
@@ -476,6 +477,8 @@ var _car_toggle_btn: Button
 var _start_car_btn: Button
 var _vsync_btn: Button
 var _ground_tex_btn: Button
+var _terrain_studio: TerrainLabStudio
+var _cur_stage_idx: int = 1
 var _slider_bindings: Array[Dictionary] = []
 
 var _help_visible: bool = false
@@ -626,6 +629,7 @@ func on_hud_updated(snap: Dictionary) -> void:
 	_climb_label.text = climb_text
 
 	var stage_idx: int = int(snap.get("stage_index", 0))
+	_cur_stage_idx = stage_idx
 	var s1_fog: int = int(snap.get("stage1_fog_mode", _settings.stage1_fog_mode))
 	var s2_fog: int = int(snap.get("stage2_fog_mode", _settings.stage2_fog_mode))
 	_settings.stage1_fog_mode = s1_fog
@@ -806,6 +810,36 @@ func _build_ui() -> void:
 	_build_shared_alerts_and_panels(root)
 	_build_start_overlay(root)
 	_build_settings_panel(root)
+
+	_terrain_studio = TerrainLabStudio.new()
+	_terrain_studio.name = "TerrainLabStudio"
+	root.add_child(_terrain_studio)
+	_terrain_studio.setup(_ui_theme, _settings)
+	_terrain_studio.apply_requested.connect(func(next_s: AscentSettings) -> void:
+		_settings = next_s.clone()
+		_sync_sliders_from_settings()
+		_emit_settings_update()
+	)
+	_terrain_studio.studio_closed.connect(func(next_s: AscentSettings, _mod: bool) -> void:
+		_settings = next_s.clone()
+		_sync_sliders_from_settings()
+		terrain_lab_open_requested.emit(false)
+	)
+
+
+func open_terrain_studio() -> void:
+	if is_instance_valid(_terrain_studio):
+		terrain_lab_open_requested.emit(true)
+		_terrain_studio.open_studio(_settings, _cur_stage_idx)
+
+
+func close_terrain_studio() -> void:
+	if is_instance_valid(_terrain_studio) and _terrain_studio.visible:
+		_terrain_studio.close_studio(true)
+
+
+func is_terrain_studio_open() -> bool:
+	return is_instance_valid(_terrain_studio) and _terrain_studio.visible
 
 
 func _build_shared_alerts_and_panels(root: Control) -> void:
@@ -1127,7 +1161,7 @@ func _build_settings_panel(root: Control) -> void:
 
 	_add_slider(_render_page, "Fog Density", "fog_density", 0.0, 2.0, 0.05, "x", "Overall fog density (0.0x = crystal clear, 2.0x = heavy mountain fog).")
 	_add_slider(_render_page, "Camera FOV", "base_fov", 60.0, 95.0, 1.0, "°", "Field of view angle.")
-	_add_slider(_render_page, "Render Distance", "render_distance", 300.0, 1400.0, 50.0, " m", "Draw distance & streamed 3D voxel mountain range.")
+	_add_slider(_render_page, "Render Distance", "render_distance", 300.0, 1800.0, 50.0, " m", "Draw distance & streamed 3D voxel mountain range.")
 
 	var fs_btn := Button.new()
 	fs_btn.text = "Toggle Fullscreen (F11)"
@@ -1159,16 +1193,25 @@ func _build_settings_panel(root: Control) -> void:
 	_render_page.add_child(_ground_tex_btn)
 
 	# --- Terrain Lab Tab (Native C++ 3D Smooth Voxel Mountain) ---
+	var open_studio_btn := Button.new()
+	open_studio_btn.text = "Open 3D Terrain Lab Studio (Isolated Orbit View)"
+	open_studio_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#805828"), Color.html("#d4aa6a"), 3, 14, 9))
+	open_studio_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#9c6d33"), Color.html("#edc788"), 3, 14, 9))
+	open_studio_btn.pressed.connect(open_terrain_studio)
+	_terrain_page.add_child(open_studio_btn)
+
 	var lab_note := Label.new()
-	lab_note.text = "Live 3D Smooth Voxel Mountain (C++ Transvoxel) — adjust sliders to reshape the mountain in real time."
+	lab_note.text = "Quick Terrain Tweaks (or open the 3D Studio above for isolated Stage I–IV slices, noise/hill/path/canyon tuning, and Walkability Slope Map)."
 	lab_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lab_note.add_theme_font_size_override("font_size", 11)
 	lab_note.add_theme_color_override("font_color", Color.html("#b8a98f"))
 	_terrain_page.add_child(lab_note)
 
-	_add_slider(_terrain_page, "Overall Steepness", "overall_steepness", 0.55, 1.60, 0.05, "x", "Global mountain slope angle across all 4 stages.")
-	_add_slider(_terrain_page, "Cliff Coverage", "cliff_coverage", 0.30, 1.60, 0.05, "x", "Strength of sculpted alpine ridges & climbing buttresses.")
-	_add_slider(_terrain_page, "Cliff Relief", "cliff_relief", 0.35, 1.80, 0.05, "x", "Overall 3D terrain sculpting depth & rock prominence.")
+	_add_slider(_terrain_page, "Overall Steepness", "overall_steepness", 0.50, 1.75, 0.05, "x", "Global mountain slope angle across all 4 stages.")
+	_add_slider(_terrain_page, "Poly Faceting (Astroneer)", "poly_faceting", 0.00, 1.00, 0.05, "", "0.00 = ultra smooth · 0.85+ = crisp Astroneer low-poly facets.")
+	_add_slider(_terrain_page, "Steep Cliff Patch Coverage", "cliff_coverage", 0.00, 2.00, 0.05, "x", "Amount of steep cliff bastion patches vs calmer ground.")
+	_add_slider(_terrain_page, "Walkable Path Width", "pass_width", 0.30, 2.40, 0.05, "x", "Width of winding walkable/drivable corridors between cliff patches.")
+	_add_slider(_terrain_page, "Canyon Depth (0 = OFF)", "canyon_strength", 0.00, 2.00, 0.05, "x", "Optional winding 3D canyons cut into Stage II–III cliffs.")
 
 	var reset_terrain_btn := Button.new()
 	reset_terrain_btn.text = "Reset Terrain Defaults"

@@ -112,3 +112,7 @@ g_terrain_tex_enabled={
 "type": "float",
 "value": 1.0
 }
+g_poly_faceting={
+"type": "float",
+"value": 0.85
+}

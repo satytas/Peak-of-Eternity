@@ -72,5 +72,7 @@ func _ready() -> void:
 	hud.chunk_debug_toggle_requested.connect(player.toggle_chunk_debug)
 	hud.stage_fog_toggle_requested.connect(player.cycle_current_stage_fog)
 	hud.car_toggle_requested.connect(player.toggle_car.bind(true))
+	hud.terrain_lab_open_requested.connect(player.set_terrain_lab_open)
+	player.terrain_lab_escape.connect(hud.close_terrain_studio)
 
 	player.call_deferred("_emit_hud_immediate")

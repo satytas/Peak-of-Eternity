@@ -230,6 +230,7 @@ func setup(initial_settings: AscentSettings) -> void:
 
 func _sync_terrain_shader_uniforms() -> void:
 	RenderingServer.global_shader_parameter_set("g_terrain_tex_enabled", 1.0 if settings.terrain_texture_enabled else 0.0)
+	RenderingServer.global_shader_parameter_set("g_poly_faceting", settings.poly_faceting)
 	RenderingServer.global_shader_parameter_set("g_stage2_y", bounds.II)
 	RenderingServer.global_shader_parameter_set("g_stage3_y", bounds.III)
 	RenderingServer.global_shader_parameter_set("g_stage4_y", bounds.IV)
@@ -240,7 +241,7 @@ func _build_voxel_terrain_node() -> void:
 		_voxel_terrain.queue_free()
 		_voxel_terrain = null
 
-	var view_dist: int = int(clampf(settings.render_distance * 1.55, 700.0, 2200.0))
+	var view_dist: int = int(clampf(settings.render_distance * 1.65, 950.0, 2400.0))
 
 	if not is_instance_valid(_voxel_viewer):
 		_voxel_viewer = VoxelViewer.new()
@@ -256,14 +257,17 @@ func _build_voxel_terrain_node() -> void:
 	_voxel_terrain.streaming_system = VoxelLodTerrain.STREAMING_SYSTEM_CLIPBOX
 	var mesher := VoxelMesherTransvoxel.new()
 	mesher.transitions_enabled = true
+	mesher.mesh_optimization_enabled = true
+	mesher.mesh_optimization_error_threshold = 0.08
+	mesher.mesh_optimization_target_ratio = 0.30
 	_voxel_terrain.mesher = mesher
 	_voxel_terrain.generator = voxel_gen.build_voxel_generator_graph()
 	_voxel_terrain.material = terrain_mat
-	_voxel_terrain.voxel_bounds = AABB(Vector3(-8192.0, -512.0, -16384.0), Vector3(16384.0, 8192.0, 17408.0))
+	_voxel_terrain.voxel_bounds = AABB(Vector3(-16384.0, -512.0, -32768.0), Vector3(32768.0, 16384.0, 34816.0))
 	_voxel_terrain.mesh_block_size = 16
-	_voxel_terrain.lod_count = 5
-	_voxel_terrain.lod_distance = 64.0
-	_voxel_terrain.secondary_lod_distance = 56.0
+	_voxel_terrain.lod_count = 6
+	_voxel_terrain.lod_distance = 110.0
+	_voxel_terrain.secondary_lod_distance = 110.0
 	_voxel_terrain.view_distance = view_dist
 	_voxel_terrain.lod_fade_duration = 0.0
 	_voxel_terrain.generate_collisions = true
@@ -302,7 +306,7 @@ func update_settings(next: AscentSettings, rebuild: bool, px: float, py: float, 
 	settings = next.clone()
 	bounds = settings.get_stage_bounds()
 	_sync_terrain_shader_uniforms()
-	var view_dist: int = int(clampf(settings.render_distance * 1.55, 700.0, 2200.0))
+	var view_dist: int = int(clampf(settings.render_distance * 1.65, 950.0, 2400.0))
 	if is_instance_valid(_voxel_viewer):
 		_voxel_viewer.view_distance = view_dist
 	if is_instance_valid(_voxel_terrain):
@@ -507,7 +511,9 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 	# 1. Move native C++ VoxelViewer immediately — ZERO main-thread blocking on warps!
 	var ref_z: float = _resolve_ref_z(py, pz)
 	if is_instance_valid(_voxel_viewer):
-		_voxel_viewer.global_position = Vector3(px, py, ref_z)
+		var target_vpos := Vector3(px, py, ref_z)
+		if instant or _voxel_viewer.global_position.distance_squared_to(target_vpos) > 2.25:
+			_voxel_viewer.global_position = target_vpos
 
 	# 2. Release completed background prop tasks cleanly
 	for i in range(_active_task_ids.size() - 1, -1, -1):
