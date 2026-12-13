@@ -116,3 +116,19 @@ g_poly_faceting={
 "type": "float",
 "value": 0.85
 }
+g_fog_wall_near={
+"type": "float",
+"value": 420.0
+}
+g_fog_wall_far={
+"type": "float",
+"value": 705.0
+}
+g_fog_enabled={
+"type": "float",
+"value": 1.0
+}
+g_terrain_debug_mode={
+"type": "float",
+"value": 0.0
+}

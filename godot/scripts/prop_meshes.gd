@@ -483,8 +483,9 @@ static func build_pine_trunk_mesh(variant: int = 0) -> ArrayMesh:
 	var rings: Array[Dictionary]
 	var sides: int = 8
 	if variant == 0:
-		# Archetype 0: Towering Shoshone Old-Growth Douglas Fir (15.2m tall, wide majestic furrowed trunk)
+		# Archetype 0: Towering Shoshone Old-Growth Douglas Fir (15.2m tall, wide majestic furrowed trunk + deep root skirt)
 		rings = [
+			{"y": -1.35, "r": 0.94, "off": Vector2.ZERO, "col": Color(0.38, 0.28, 0.21)},
 			{"y": 0.0, "r": 0.80, "off": Vector2.ZERO, "col": Color(0.50, 0.37, 0.28)},
 			{"y": 1.15, "r": 0.56, "off": Vector2(0.04, -0.02), "col": Color(0.70, 0.52, 0.39)},
 			{"y": 4.40, "r": 0.42, "off": Vector2(0.10, -0.05), "col": Color(0.84, 0.64, 0.47)},
@@ -493,8 +494,9 @@ static func build_pine_trunk_mesh(variant: int = 0) -> ArrayMesh:
 			{"y": 15.20, "r": 0.04, "off": Vector2(-0.04, 0.03), "col": Color(0.70, 0.54, 0.40)},
 		]
 	elif variant == 1:
-		# Archetype 1: Tall Slender Firewatch Lodgepole Pine (13.6m tall, graceful high crown)
+		# Archetype 1: Tall Slender Firewatch Lodgepole Pine (13.6m tall, graceful high crown + deep root skirt)
 		rings = [
+			{"y": -1.20, "r": 0.54, "off": Vector2.ZERO, "col": Color(0.36, 0.29, 0.24)},
 			{"y": 0.0, "r": 0.44, "off": Vector2.ZERO, "col": Color(0.48, 0.39, 0.32)},
 			{"y": 1.00, "r": 0.31, "off": Vector2(-0.03, 0.02), "col": Color(0.66, 0.54, 0.45)},
 			{"y": 4.60, "r": 0.23, "off": Vector2(-0.07, 0.05), "col": Color(0.78, 0.64, 0.52)},
@@ -502,8 +504,9 @@ static func build_pine_trunk_mesh(variant: int = 0) -> ArrayMesh:
 			{"y": 13.60, "r": 0.04, "off": Vector2(0.03, -0.01), "col": Color(0.70, 0.58, 0.48)},
 		]
 	elif variant == 2:
-		# Archetype 2: Sunlit Open-Crown Ponderosa Pine (10.8m tall, warm cinnamon-orange bark)
+		# Archetype 2: Sunlit Open-Crown Ponderosa Pine (10.8m tall, warm cinnamon-orange bark + deep root skirt)
 		rings = [
+			{"y": -1.25, "r": 0.64, "off": Vector2.ZERO, "col": Color(0.42, 0.30, 0.21)},
 			{"y": 0.0, "r": 0.52, "off": Vector2.ZERO, "col": Color(0.56, 0.40, 0.28)},
 			{"y": 1.15, "r": 0.38, "off": Vector2(0.09, 0.03), "col": Color(0.80, 0.58, 0.40)},
 			{"y": 4.00, "r": 0.28, "off": Vector2(0.24, 0.07), "col": Color(0.94, 0.70, 0.48)},
@@ -511,9 +514,10 @@ static func build_pine_trunk_mesh(variant: int = 0) -> ArrayMesh:
 			{"y": 10.60, "r": 0.07, "off": Vector2(0.18, -0.05), "col": Color(0.82, 0.62, 0.44)},
 		]
 	else:
-		# Archetype 3: Young Understory Pine Sapling (5.2m tall)
+		# Archetype 3: Young Understory Pine Sapling (5.2m tall + root skirt)
 		sides = 6
 		rings = [
+			{"y": -0.90, "r": 0.30, "off": Vector2.ZERO, "col": Color(0.40, 0.30, 0.24)},
 			{"y": 0.0, "r": 0.24, "off": Vector2.ZERO, "col": Color(0.52, 0.40, 0.32)},
 			{"y": 0.75, "r": 0.17, "off": Vector2(0.02, 0.0), "col": Color(0.70, 0.56, 0.44)},
 			{"y": 2.90, "r": 0.11, "off": Vector2(0.04, 0.02), "col": Color(0.78, 0.64, 0.50)},
@@ -533,8 +537,8 @@ static func build_pine_trunk_mesh(variant: int = 0) -> ArrayMesh:
 		for s in sides:
 			var a0: float = (float(s) / float(sides)) * TAU
 			var a1: float = (float((s + 1) % sides) / float(sides)) * TAU
-			var root_flare0: float = 1.0 + (0.34 if (ri == 0 and s % 2 == 0) else 0.0)
-			var root_flare1: float = 1.0 + (0.34 if (ri == 0 and ((s + 1) % sides) % 2 == 0) else 0.0)
+			var root_flare0: float = 1.0 + (0.28 if (ri <= 1 and s % 2 == 0) else 0.0)
+			var root_flare1: float = 1.0 + (0.28 if (ri <= 1 and ((s + 1) % sides) % 2 == 0) else 0.0)
 			var ridge0: float = 0.87 if s % 2 == 0 else 1.04
 			var ridge1: float = 0.87 if ((s + 1) % sides) % 2 == 0 else 1.04
 			var ca0 := Color(c0.r * ridge0, c0.g * ridge0, c0.b * ridge0)
@@ -552,13 +556,13 @@ static func build_pine_trunk_mesh(variant: int = 0) -> ArrayMesh:
 
 	var c_limb_a := Color(0.68, 0.55, 0.42)
 	var c_limb_b := Color(0.50, 0.41, 0.32)
-	# Flared structural roots anchoring trunk into alpine slopes
+	# Flared structural roots plunging steeply into alpine slopes (never hanging in mid-air on hills)
 	var n_roots: int = 3 if variant == 3 else 4
 	var root_r: float = 0.24 if variant == 3 else (0.50 if variant == 0 else 0.42)
 	for r_i in n_roots:
 		var ra: float = float(r_i) * (TAU / float(n_roots)) + 0.45 * float(variant)
 		var r_dir := Vector3(cos(ra), 0.0, sin(ra))
-		_add_taper_tube(verts, norms, cols, r_dir * (root_r * 0.35) + Vector3(0.0, 0.72, 0.0), r_dir * (root_r * 1.95) + Vector3(0.0, -0.18, 0.0), root_r * 0.44, root_r * 0.14, c_limb_a, c_limb_b, 5, false)
+		_add_taper_tube(verts, norms, cols, r_dir * (root_r * 0.35) + Vector3(0.0, 0.65, 0.0), r_dir * (root_r * 1.55) + Vector3(0.0, -0.78, 0.0), root_r * 0.44, root_r * 0.16, c_limb_a, c_limb_b, 5, false)
 
 	if variant == 0:
 		# Structural woody limbs tucked cleanly inside the foliage canopy (no goofy bare lower sticks!)
@@ -783,10 +787,12 @@ static func build_dead_snag_mesh() -> ArrayMesh:
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 
+	var c_root := Color(0.42, 0.37, 0.32)
 	var c_base := Color(0.58, 0.52, 0.45)
 	var c_mid := Color(0.76, 0.71, 0.63)
 	var c_top := Color(0.88, 0.84, 0.76)
-	_add_taper_tube(verts, norms, cols, Vector3(0.0, -0.15, 0.0), Vector3(0.08, 2.35, -0.05), 0.48, 0.27, c_base, c_mid, 7)
+	_add_taper_tube(verts, norms, cols, Vector3(0.0, -1.25, 0.0), Vector3(0.0, 0.0, 0.0), 0.58, 0.48, c_root, c_base, 7, false)
+	_add_taper_tube(verts, norms, cols, Vector3(0.0, 0.0, 0.0), Vector3(0.08, 2.35, -0.05), 0.48, 0.27, c_base, c_mid, 7)
 	_add_taper_tube(verts, norms, cols, Vector3(0.08, 2.35, -0.05), Vector3(0.22, 5.10, 0.10), 0.27, 0.16, c_mid, c_top, 6)
 	_add_taper_tube(verts, norms, cols, Vector3(0.22, 5.10, 0.10), Vector3(0.08, 7.10, 0.04), 0.16, 0.04, c_top, c_top, 5)
 	_add_taper_tube(verts, norms, cols, Vector3(0.11, 2.60, 0.00), Vector3(1.38, 3.45, 0.54), 0.12, 0.03, c_mid, c_top, 5)
@@ -825,7 +831,7 @@ static func build_shrub_mesh() -> ArrayMesh:
 	return _finalize_mesh(verts, norms, cols, uvs)
 
 
-# Fine, graceful Firewatch meadow grass cluster (10 organic sub-tufts, 50 slender arched blades, grounded root shading)
+# Compact, hillside-hugging alpine meadow grass cluster (6 tight sub-tufts within 0.52m radius, 30 slender blades)
 static func build_grass_tuft_mesh() -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
@@ -837,29 +843,26 @@ static func build_grass_tuft_mesh() -> ArrayMesh:
 
 	var clump_offsets: Array[Vector2] = [
 		Vector2(0.0, 0.0),
-		Vector2(1.18, 0.46),
-		Vector2(-1.12, 0.74),
-		Vector2(0.32, -1.24),
-		Vector2(-0.98, -0.96),
-		Vector2(1.48, -0.78),
-		Vector2(-0.18, 1.42),
-		Vector2(2.05, 1.15),
-		Vector2(-1.95, -0.14),
-		Vector2(0.86, 1.85),
+		Vector2(0.36, 0.16),
+		Vector2(-0.34, 0.24),
+		Vector2(0.12, -0.38),
+		Vector2(-0.32, -0.28),
+		Vector2(0.46, -0.22),
 	]
 	for ci in clump_offsets.size():
 		var off: Vector2 = clump_offsets[ci]
-		var tuft_scale: float = 1.06 if ci == 0 else (0.76 + rng.randf() * 0.40)
+		var tuft_scale: float = 1.05 if ci == 0 else (0.78 + rng.randf() * 0.34)
 		var n_blades: int = 5
 		for bi in n_blades:
 			var ang: float = (float(bi) / float(n_blades)) * TAU + (rng.randf() - 0.5) * 0.65
-			var dist_off: float = 0.03 + rng.randf() * 0.34
+			var dist_off: float = 0.02 + rng.randf() * 0.14
 			var dir := Vector3(cos(ang), 0.0, sin(ang))
 			var side := Vector3(-sin(ang), 0.0, cos(ang))
-			var base_c := Vector3(off.x, -0.16, off.y) + dir * dist_off
-			var h: float = (0.42 + rng.randf() * 0.48) * tuft_scale
-			var lean: float = (0.20 + rng.randf() * 0.34) * tuft_scale
-			var hw: float = 0.052 + rng.randf() * 0.026
+			# Root sits 5cm below origin so every blade anchors seamlessly into ground without burying short blades
+			var base_c := Vector3(off.x, -0.05, off.y) + dir * dist_off
+			var h: float = (0.46 + rng.randf() * 0.44) * tuft_scale
+			var lean: float = (0.18 + rng.randf() * 0.28) * tuft_scale
+			var hw: float = 0.050 + rng.randf() * 0.024
 			var warm_v: float = rng.randf()
 
 			# Soft grounded root-to-sunlit-tip gradient (eliminates sharp pasted-on triangles)

@@ -94,6 +94,10 @@ var bird_mat: StandardMaterial3D
 var bird_data: Array[CircleBirdData] = []
 
 var _rng := RandomNumberGenerator.new()
+var _cloud_slice_idx: int = 0
+var _cloud_puffs_initialized: bool = false
+var _side_mist_hidden: bool = false
+var _front_mist_hidden: bool = false
 
 
 func _ready() -> void:
@@ -127,7 +131,15 @@ func _ensure_env_and_sun() -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.03
 	env.tonemap_white = 4.0
-	env.fog_enabled = false
+	# Keep Godot 4.4's fog compositing pass active with 0% built-in exponential fog
+	# so custom per-pixel `FOG = vec4(...)` in terrain/prop/foliage/grass shaders always renders 1:1!
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+	env.fog_density = 0.0
+	env.fog_aerial_perspective = 0.0
+	env.fog_sky_affect = 0.0
+	env.fog_sun_scatter = 0.0
+	_ensure_global_shader_params()
 
 	world_env = get_node_or_null("WorldEnvironment") as WorldEnvironment
 	if world_env == null:
@@ -147,8 +159,49 @@ func _ensure_env_and_sun() -> void:
 	sun_light.directional_shadow_max_distance = 160.0
 	sun_light.directional_shadow_blend_splits = true
 	sun_light.directional_shadow_pancake_size = 25.0
-	sun_light.shadow_bias = 0.16
-	sun_light.shadow_normal_bias = 2.4
+	sun_light.shadow_bias = 0.08
+	sun_light.shadow_normal_bias = 1.15
+	sun_light.shadow_blur = 0.22
+
+
+static var _registered_globals: Dictionary = {}
+
+
+func _ensure_global_shader_params() -> void:
+	var defs: Array = [
+		["g_cam_pos", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.ZERO],
+		["g_cam_right", RenderingServer.GLOBAL_VAR_TYPE_VEC2, Vector2(1.0, 0.0)],
+		["g_side_fog_strength", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.35],
+		["g_side_fog_start_angle", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.36],
+		["g_fog_color", RenderingServer.GLOBAL_VAR_TYPE_COLOR, Color(0.604, 0.722, 0.831, 1.0)],
+		["g_fog_density", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0024],
+		["g_render_distance", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 750.0],
+		["g_horizon_fade_start", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.56],
+		["g_approach_fog", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
+		["g_fog_wall_near", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 420.0],
+		["g_fog_wall_far", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 705.0],
+		["g_fog_enabled", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.0],
+		["g_sky_top_color", RenderingServer.GLOBAL_VAR_TYPE_COLOR, Color(0.345, 0.576, 0.82, 1.0)],
+		["g_sky_curve", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.16],
+		["g_mist_lit_color", RenderingServer.GLOBAL_VAR_TYPE_COLOR, Color(0.86, 0.91, 0.96, 1.0)],
+		["g_mist_shadow_color", RenderingServer.GLOBAL_VAR_TYPE_COLOR, Color(0.5, 0.62, 0.75, 1.0)],
+		["g_cloud_top", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1760.0],
+		["g_above_cloud_fog", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
+		["g_night_mix", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
+		["g_stage2_y", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 96.0],
+		["g_stage3_y", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 800.0],
+		["g_stage4_y", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1600.0],
+		["g_terrain_tex_enabled", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.0],
+		["g_poly_faceting", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.85],
+		["g_terrain_debug_mode", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
+	]
+	for d in defs:
+		var pname: String = str(d[0])
+		if _registered_globals.has(pname) or ProjectSettings.has_setting("shader_globals/" + pname):
+			_registered_globals[pname] = true
+			continue
+		RenderingServer.global_shader_parameter_add(pname, int(d[1]), d[2])
+		_registered_globals[pname] = true
 
 
 func setup(_settings: AscentSettings) -> void:
@@ -669,10 +722,15 @@ func update_atmosphere(
 		c_mat.set_shader_parameter("u_b3", bounds.III)
 		c_mat.set_shader_parameter("u_steepness", settings.overall_steepness)
 
-	# Update clustered 3D cumulus puffs across the mountain sky & cloud deck (hug front flanks of mountain below Stage IV)
+	# Update clustered 3D cumulus puffs across the mountain sky & cloud deck (time-sliced 1/4 per frame after init)
 	var puff_base_alpha: float = clampf(0.26 + cloud_cover_scale * 0.24 + in_clouds * 0.18, 0.22, 0.62)
 	var cam_above_deck_mix: float = AscentMath.smoothstep_val(cloud_top - 140.0, cloud_top + 40.0, cam_pos.y)
-	for cp in cloud_puffs:
+	var puff_count: int = cloud_puffs.size()
+	var puff_start: int = 0 if not _cloud_puffs_initialized else _cloud_slice_idx
+	var puff_step: int = 1 if not _cloud_puffs_initialized else 4
+	var pi: int = puff_start
+	while pi < puff_count:
+		var cp: CloudPuffData = cloud_puffs[pi]
 		var rel_x: float = fposmod(cp.off_x + time_sec * cp.speed_x - px + 2600.0, 5200.0) - 2600.0
 		var rel_z: float = fposmod(cp.off_z + sin(time_sec * 0.08 + cp.phase) * 26.0 - pz + 5900.0, 6800.0) - 5900.0
 		var puff_pos := Vector3(px + rel_x, cloud_top + cp.off_y + sin(time_sec * 0.14 + cp.phase) * 3.5, pz + rel_z)
@@ -688,55 +746,75 @@ func update_atmosphere(
 			cp.sprite.visible = true
 			var puff_col: Color = cloud_shadow.lerp(cloud_lit, cp.shade_bias).lerp(fog_color, clampf(d_puff / 8400.0, 0.0, 0.42))
 			cp.sprite.modulate = Color(puff_col.r, puff_col.g, puff_col.b, pa)
+		pi += puff_step
+	_cloud_puffs_initialized = true
+	_cloud_slice_idx = (_cloud_slice_idx + 1) & 3
 
 	var mist_active: float = minf(1.0, (periodic_side_mist * settings.side_fog_amount * calm_side_scale) + storm_strength * 0.7 + approach_fog * 0.30) * AscentMath.smoothstep_val(25.0, 110.0, elev)
-	var mist_col: Color = fog_color.lerp(Color.WHITE, 0.25)
-	for sm in side_mist_sprites:
-		sm.dz += sm.speed * dt * 0.35
-		if sm.dz > 20.0:
-			sm.dz = -95.0
-		var sx: float = px + sm.side * (sm.dist_x + sin(time_sec * 0.2 + sm.phase) * 14.0)
-		var sy: float = py + sm.dy + cos(time_sec * 0.17 + sm.phase) * 4.0
-		var sz: float = pz + sm.dz
-		sm.sprite.position = Vector3(sx, sy, sz)
-		var d_cam: float = cam_pos.distance_to(sm.sprite.position)
-		var m_alpha: float = 0.24 * mist_active * AscentMath.smoothstep_val(24.0, 62.0, d_cam)
-		if m_alpha < 0.004:
-			sm.sprite.visible = false
-		else:
-			sm.sprite.visible = true
-			sm.sprite.modulate = Color(mist_col.r, mist_col.g, mist_col.b, m_alpha)
+	if mist_active <= 0.004:
+		if not _side_mist_hidden:
+			for sm in side_mist_sprites:
+				sm.sprite.visible = false
+			_side_mist_hidden = true
+	else:
+		_side_mist_hidden = false
+		var mist_col: Color = fog_color.lerp(Color.WHITE, 0.25)
+		for sm in side_mist_sprites:
+			sm.dz += sm.speed * dt * 0.35
+			if sm.dz > 20.0:
+				sm.dz = -95.0
+			var sx: float = px + sm.side * (sm.dist_x + sin(time_sec * 0.2 + sm.phase) * 14.0)
+			var sy: float = py + sm.dy + cos(time_sec * 0.17 + sm.phase) * 4.0
+			var sz: float = pz + sm.dz
+			sm.sprite.position = Vector3(sx, sy, sz)
+			var d_cam: float = cam_pos.distance_to(sm.sprite.position)
+			var m_alpha: float = 0.24 * mist_active * AscentMath.smoothstep_val(24.0, 62.0, d_cam)
+			if m_alpha < 0.004:
+				sm.sprite.visible = false
+			else:
+				sm.sprite.visible = true
+				sm.sprite.modulate = Color(mist_col.r, mist_col.g, mist_col.b, m_alpha)
 
-	var front_mist_col: Color = fog_color.lerp(mist_lit_col, 0.45)
-	for fm in front_mist_sprites:
-		if approach_fog <= 0.015:
-			fm.sprite.visible = false
-			continue
-		var drift_x: float = fm.dist_x + sin(time_sec * 0.14 * fm.speed * 0.2 + fm.phase) * 28.0
-		var drift_y: float = fm.dy + cos(time_sec * 0.18 + fm.phase) * 6.0
-		var fx_pos := Vector3(px + drift_x, py + drift_y, pz + fm.dz)
-		fm.sprite.position = fx_pos
-		var df: float = cam_pos.distance_to(fx_pos)
-		var fa: float = 0.08 * approach_fog * AscentMath.smoothstep_val(90.0, 180.0, df)
-		if fa < 0.006:
-			fm.sprite.visible = false
-		else:
-			fm.sprite.visible = true
-			fm.sprite.modulate = Color(front_mist_col.r, front_mist_col.g, front_mist_col.b, fa)
+	if approach_fog <= 0.015:
+		if not _front_mist_hidden:
+			for fm in front_mist_sprites:
+				fm.sprite.visible = false
+			_front_mist_hidden = true
+	else:
+		_front_mist_hidden = false
+		var front_mist_col: Color = fog_color.lerp(mist_lit_col, 0.45)
+		for fm in front_mist_sprites:
+			var drift_x: float = fm.dist_x + sin(time_sec * 0.14 * fm.speed * 0.2 + fm.phase) * 28.0
+			var drift_y: float = fm.dy + cos(time_sec * 0.18 + fm.phase) * 6.0
+			var fx_pos := Vector3(px + drift_x, py + drift_y, pz + fm.dz)
+			fm.sprite.position = fx_pos
+			var df: float = cam_pos.distance_to(fx_pos)
+			var fa: float = 0.08 * approach_fog * AscentMath.smoothstep_val(90.0, 180.0, df)
+			if fa < 0.006:
+				fm.sprite.visible = false
+			else:
+				fm.sprite.visible = true
+				fm.sprite.modulate = Color(front_mist_col.r, front_mist_col.g, front_mist_col.b, fa)
 
-	# Snow particles (hide within 2.2m of camera lens so no giant close-up squares appear)
-	var snow_start_elev: float = bounds.III - 12.0
-	var snow_wind: float = 2.4 + maxf(0.0, elev - snow_start_elev) * 0.015 + storm_strength * 34.0
-	var snow_mesh := snow_mm.multimesh
-	for i in PARTICLE_COUNT:
-		var p: Vector3 = snow_positions[i]
-		p.x = px + (fposmod(p.x + dt * snow_wind * (storm_dir_x if storm_strength > 0.15 else 1.0) - px + 26.0, 52.0) - 26.0)
-		p.y = py + (fposmod(p.y - dt * (1.1 + storm_strength * 1.6) - py + 16.0, 32.0) - 16.0)
-		p.z = pz + (fposmod(p.z + dt * (storm_dir_z * snow_wind if storm_strength > 0.15 else sin(time_sec + float(i)) * 0.55) - pz + 26.0, 52.0) - 26.0)
-		snow_positions[i] = p
-		var d_lens: float = cam_pos.distance_to(p)
-		var flake_scale: float = AscentMath.smoothstep_val(2.2, 4.5, d_lens)
-		snow_mesh.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ONE * flake_scale), p))
+	# Snow particles (skip all 420 MultiMesh updates completely when invisible in Stages I-II)
+	var snow_alpha: float = maxf(AscentMath.smoothstep_val(bounds.III - 6.0, bounds.III + 65.0, elev) * 0.65, storm_strength * 0.95)
+	snow_mat.albedo_color.a = snow_alpha
+	if snow_alpha <= 0.01:
+		snow_mm.visible = false
+	else:
+		snow_mm.visible = true
+		var snow_start_elev: float = bounds.III - 12.0
+		var snow_wind: float = 2.4 + maxf(0.0, elev - snow_start_elev) * 0.015 + storm_strength * 34.0
+		var snow_mesh := snow_mm.multimesh
+		for i in PARTICLE_COUNT:
+			var p: Vector3 = snow_positions[i]
+			p.x = px + (fposmod(p.x + dt * snow_wind * (storm_dir_x if storm_strength > 0.15 else 1.0) - px + 26.0, 52.0) - 26.0)
+			p.y = py + (fposmod(p.y - dt * (1.1 + storm_strength * 1.6) - py + 16.0, 32.0) - 16.0)
+			p.z = pz + (fposmod(p.z + dt * (storm_dir_z * snow_wind if storm_strength > 0.15 else sin(time_sec + float(i)) * 0.55) - pz + 26.0, 52.0) - 26.0)
+			snow_positions[i] = p
+			var d_lens: float = cam_pos.distance_to(p)
+			var flake_scale: float = AscentMath.smoothstep_val(2.2, 4.5, d_lens)
+			snow_mesh.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ONE * flake_scale), p))
 
 	var stage_tops: Array[Color] = [
 		Color.html("#5893d1"),
@@ -768,8 +846,9 @@ func update_atmosphere(
 	sky_mat.ground_bottom_color = stage_grounds[active_idx].lerp(stage_grounds[next_idx], t)
 	sky_mat.sky_curve = cur_sky_curve
 
-	star_mat.albedo_color.a = AscentMath.smoothstep_val(bounds.IV - 5.0, bounds.IV + 70.0, elev) * 0.94 * (1.0 - storm_strength * 0.75)
-	snow_mat.albedo_color.a = maxf(AscentMath.smoothstep_val(bounds.III - 6.0, bounds.III + 65.0, elev) * 0.65, storm_strength * 0.95)
+	var star_alpha: float = AscentMath.smoothstep_val(bounds.IV - 5.0, bounds.IV + 70.0, elev) * 0.94 * (1.0 - storm_strength * 0.75)
+	star_mat.albedo_color.a = star_alpha
+	stars_mm.visible = (star_alpha > 0.005)
 
 	# Stage I Chilly Alpine Snow Flurries / Frost Motes (gentle downward flutter on mountain breeze)
 	var forest_vis: float = (1.0 - AscentMath.smoothstep_val(bounds.II - 14.0, bounds.II + 16.0, elev)) * (0.44 + 0.24 * wave_a) * (1.0 - storm_strength * 0.5)
@@ -830,6 +909,8 @@ func update_atmosphere(
 
 	var foliage_wind: float = 0.22 + 0.16 * wave_a
 
+	var fog_enabled_f: float = 1.0 if fog_mult > 0.001 else 0.0
+
 	# Update global shader uniforms so instanced VoxelLodTerrain chunk materials stay 100% live every frame
 	RenderingServer.global_shader_parameter_set("g_cam_pos", cam_pos)
 	RenderingServer.global_shader_parameter_set("g_cam_right", cam_right)
@@ -840,6 +921,9 @@ func update_atmosphere(
 	RenderingServer.global_shader_parameter_set("g_render_distance", settings.render_distance)
 	RenderingServer.global_shader_parameter_set("g_horizon_fade_start", horizon_fade_start)
 	RenderingServer.global_shader_parameter_set("g_approach_fog", approach_fog)
+	RenderingServer.global_shader_parameter_set("g_fog_wall_near", wall_near_dist)
+	RenderingServer.global_shader_parameter_set("g_fog_wall_far", wall_far_dist)
+	RenderingServer.global_shader_parameter_set("g_fog_enabled", fog_enabled_f)
 	RenderingServer.global_shader_parameter_set("g_sky_top_color", sky_top)
 	RenderingServer.global_shader_parameter_set("g_sky_curve", cur_sky_curve)
 	RenderingServer.global_shader_parameter_set("g_mist_lit_color", mist_lit_col)
@@ -867,6 +951,7 @@ func update_atmosphere(
 		mat.set_shader_parameter("u_approach_fog", approach_fog)
 		mat.set_shader_parameter("u_fog_wall_near", wall_near_dist)
 		mat.set_shader_parameter("u_fog_wall_far", wall_far_dist)
+		mat.set_shader_parameter("u_fog_enabled", fog_enabled_f)
 		mat.set_shader_parameter("u_sky_top_color", sky_top)
 		mat.set_shader_parameter("u_sky_curve", cur_sky_curve)
 		mat.set_shader_parameter("u_mist_band_y", mist_band_y)

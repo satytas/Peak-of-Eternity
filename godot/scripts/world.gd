@@ -24,8 +24,10 @@ var bounds: AscentSettings.StageBounds
 var voxel_gen: AscentVoxelGen
 var active_chunks: Dictionary = {}
 
-var _voxel_terrain: VoxelLodTerrain
-var _voxel_viewer: VoxelViewer
+const SurfaceNetsTerrainScript = preload("res://scripts/surface_nets_terrain.gd")
+
+var _surface_terrain: Node3D
+var _cached_voxel_graph: VoxelGeneratorGraph
 
 var shared_materials: Array[ShaderMaterial] = []
 var terrain_mat: ShaderMaterial
@@ -39,6 +41,9 @@ var log_mat: ShaderMaterial
 var ruin_mat: ShaderMaterial
 var flag_mat: ShaderMaterial
 var fissure_mat: ShaderMaterial
+var distant_lod_mat: ShaderMaterial
+var _distant_lod_inst: MeshInstance3D
+var _distant_lod_center_x: float = 0.0
 
 var boulder_meshes: Array[ArrayMesh] = []
 var trunk_meshes: Array[ArrayMesh] = []
@@ -56,8 +61,12 @@ var _prop_shader: Shader
 var _foliage_shader: Shader
 var _grass_shader: Shader
 var _fissure_shader: Shader
+var _distant_lod_shader: Shader
 
 var chunk_debug_visible: bool = false
+var _chunk_debug_inst: MeshInstance3D
+var _chunk_debug_mat: StandardMaterial3D
+var _last_debug_block := Vector3i(999999, 999999, 999999)
 
 # Async lightweight prop chunk streaming via WorkerThreadPool (ZERO terrain mesh work in GDScript!)
 var _queue_mutex := Mutex.new()
@@ -104,6 +113,7 @@ func _init_resources() -> void:
 	_foliage_shader = load("res://scripts/shaders/foliage_wind.gdshader")
 	_grass_shader = load("res://scripts/shaders/grass_wind.gdshader")
 	_fissure_shader = load("res://scripts/shaders/fissure_decal.gdshader")
+	_distant_lod_shader = load("res://scripts/shaders/distant_mountain_silhouette.gdshader")
 
 	terrain_mat = ShaderMaterial.new()
 	terrain_mat.shader = _terrain_shader
@@ -145,6 +155,10 @@ func _init_resources() -> void:
 	fissure_mat.set_shader_parameter("u_crack_tex", AscentWorldFeatures.make_fissure_texture())
 	fissure_mat.set_shader_parameter("u_roughness", 0.94)
 
+	distant_lod_mat = ShaderMaterial.new()
+	distant_lod_mat.shader = _distant_lod_shader
+	distant_lod_mat.render_priority = 0
+
 	shared_materials = [
 		terrain_mat,
 		boulder_mat,
@@ -157,6 +171,7 @@ func _init_resources() -> void:
 		ruin_mat,
 		flag_mat,
 		fissure_mat,
+		distant_lod_mat,
 	]
 
 	boulder_meshes = [
@@ -217,7 +232,7 @@ func setup(initial_settings: AscentSettings) -> void:
 	if old != null:
 		old.queue_free()
 
-	_max_in_flight = clampi(maxi(4, OS.get_processor_count() - 2), 4, 12)
+	_max_in_flight = 2
 	settings = initial_settings.clone()
 	bounds = settings.get_stage_bounds()
 	_init_resources()
@@ -225,7 +240,35 @@ func setup(initial_settings: AscentSettings) -> void:
 
 	voxel_gen = AscentVoxelGen.new()
 	voxel_gen.configure(settings)
-	_build_voxel_terrain_node()
+	_cached_voxel_graph = voxel_gen.build_voxel_generator_graph(VOXEL_SCALE)
+	_build_voxel_terrain_node(Vector3(0.0, 4.0, voxel_gen.compute_base_z(4.0)))
+	_rebuild_distant_mountain_lod(0.0)
+
+
+func _rebuild_distant_mountain_lod(center_x: float) -> void:
+	_distant_lod_center_x = center_x
+	if is_instance_valid(_distant_lod_inst):
+		_distant_lod_inst.queue_free()
+		_distant_lod_inst = null
+	if distant_lod_mat == null:
+		return
+	var lod_mesh: ArrayMesh = AscentTerrainGen.build_distant_mountain_lod_mesh(
+		center_x,
+		settings.overall_steepness,
+		settings.cliff_coverage,
+		settings.pass_width,
+		settings.cliff_relief,
+		bounds
+	)
+
+	_distant_lod_inst = MeshInstance3D.new()
+	_distant_lod_inst.name = "DistantMountainLOD"
+	_distant_lod_inst.mesh = lod_mesh
+	_distant_lod_inst.material_override = distant_lod_mat
+	_distant_lod_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_distant_lod_inst.extra_cull_margin = 5500.0
+	distant_lod_mat.set_shader_parameter("u_lod_center", Vector3(center_x, 0.0, 0.0))
+	add_child(_distant_lod_inst)
 
 
 func _sync_terrain_shader_uniforms() -> void:
@@ -236,48 +279,40 @@ func _sync_terrain_shader_uniforms() -> void:
 	RenderingServer.global_shader_parameter_set("g_stage4_y", bounds.IV)
 
 
-func _build_voxel_terrain_node() -> void:
-	if is_instance_valid(_voxel_terrain):
-		_voxel_terrain.queue_free()
-		_voxel_terrain = null
+const VOXEL_SCALE: float = 2.25
+const VOXEL_BLOCK_SIZE: int = 16
 
-	var view_dist: int = int(clampf(settings.render_distance * 1.65, 950.0, 2400.0))
 
-	if not is_instance_valid(_voxel_viewer):
-		_voxel_viewer = VoxelViewer.new()
-		_voxel_viewer.name = "VoxelViewer"
-		_voxel_viewer.requires_visuals = true
-		_voxel_viewer.requires_collisions = true
-		_voxel_viewer.position = Vector3(0.0, 4.0, voxel_gen.compute_base_z(4.0))
-		add_child(_voxel_viewer)
-	_voxel_viewer.view_distance = view_dist
+func _apply_voxel_lod_profile(view_dist: float) -> void:
+	if not is_instance_valid(_surface_terrain):
+		return
+	_surface_terrain.call("set_view_config", view_dist, settings.voxel_lods_enabled)
 
-	_voxel_terrain = VoxelLodTerrain.new()
-	_voxel_terrain.name = "VoxelMountain"
-	_voxel_terrain.streaming_system = VoxelLodTerrain.STREAMING_SYSTEM_CLIPBOX
-	var mesher := VoxelMesherTransvoxel.new()
-	mesher.transitions_enabled = true
-	mesher.mesh_optimization_enabled = true
-	mesher.mesh_optimization_error_threshold = 0.08
-	mesher.mesh_optimization_target_ratio = 0.30
-	_voxel_terrain.mesher = mesher
-	_voxel_terrain.generator = voxel_gen.build_voxel_generator_graph()
-	_voxel_terrain.material = terrain_mat
-	_voxel_terrain.voxel_bounds = AABB(Vector3(-16384.0, -512.0, -32768.0), Vector3(32768.0, 16384.0, 34816.0))
-	_voxel_terrain.mesh_block_size = 16
-	_voxel_terrain.lod_count = 6
-	_voxel_terrain.lod_distance = 110.0
-	_voxel_terrain.secondary_lod_distance = 110.0
-	_voxel_terrain.view_distance = view_dist
-	_voxel_terrain.lod_fade_duration = 0.0
-	_voxel_terrain.generate_collisions = true
-	_voxel_terrain.collision_layer = 1
-	_voxel_terrain.collision_mask = 1
-	_voxel_terrain.collision_lod_count = 2
-	_voxel_terrain.collision_update_delay = 0
-	_voxel_terrain.threaded_update_enabled = true
-	_voxel_terrain.debug_draw_enabled = chunk_debug_visible
-	add_child(_voxel_terrain)
+
+func _build_voxel_terrain_node(initial_pos: Vector3 = Vector3(NAN, NAN, NAN)) -> void:
+	var view_dist: float = clampf(settings.render_distance, 300.0, 1800.0)
+	var use_lods: bool = settings.voxel_lods_enabled
+
+	if _cached_voxel_graph == null:
+		_cached_voxel_graph = voxel_gen.build_voxel_generator_graph(VOXEL_SCALE)
+
+	if is_instance_valid(_surface_terrain) and _surface_terrain.is_inside_tree():
+		_surface_terrain.call("configure", voxel_gen, _cached_voxel_graph, terrain_mat, VOXEL_SCALE, view_dist, use_lods)
+		_surface_terrain.call("set_generator", _cached_voxel_graph)
+		if not is_nan(initial_pos.x):
+			_surface_terrain.call("update_streaming", initial_pos, 0.016, true)
+		return
+
+	if is_instance_valid(_surface_terrain):
+		_surface_terrain.queue_free()
+		_surface_terrain = null
+
+	_surface_terrain = SurfaceNetsTerrainScript.new()
+	_surface_terrain.name = "SurfaceNetsMountain"
+	_surface_terrain.call("configure", voxel_gen, _cached_voxel_graph, terrain_mat, VOXEL_SCALE, view_dist, use_lods)
+	add_child(_surface_terrain)
+	if not is_nan(initial_pos.x):
+		_surface_terrain.call("update_streaming", initial_pos, 0.016, true)
 
 
 func get_bounds() -> AscentSettings.StageBounds:
@@ -295,23 +330,94 @@ func get_chunk_coords_at(px: float, py: float, pz: float = NAN) -> Vector2i:
 	return Vector2i(int(floorf(px / CHUNK_W)), int(floorf(ref_z / CHUNK_D)))
 
 
-func set_chunk_debug_visible(vis: bool, _px: float, _py: float, _pz: float = NAN) -> void:
+func _ensure_chunk_debug_overlay() -> void:
+	if is_instance_valid(_chunk_debug_inst):
+		return
+	_chunk_debug_mat = StandardMaterial3D.new()
+	_chunk_debug_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_chunk_debug_mat.vertex_color_use_as_albedo = true
+	_chunk_debug_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_chunk_debug_mat.no_depth_test = false
+	_chunk_debug_inst = MeshInstance3D.new()
+	_chunk_debug_inst.name = "ChunkDebugWireframe"
+	_chunk_debug_inst.material_override = _chunk_debug_mat
+	_chunk_debug_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_chunk_debug_inst.extra_cull_margin = 500.0
+	_chunk_debug_inst.visible = chunk_debug_visible
+	add_child(_chunk_debug_inst)
+
+
+func _rebuild_chunk_debug_grid(px: float, py: float, pz: float) -> void:
+	_ensure_chunk_debug_overlay()
+	var block_w: float = float(VOXEL_BLOCK_SIZE) * VOXEL_SCALE
+	var bx: int = int(floorf(px / block_w))
+	var by: int = int(floorf(py / block_w))
+	var bz: int = int(floorf(pz / block_w))
+	var cur_blk := Vector3i(bx, by, bz)
+	if cur_blk == _last_debug_block and _chunk_debug_inst.mesh != null:
+		return
+	_last_debug_block = cur_blk
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_LINES)
+	var col_cur := Color(1.0, 0.86, 0.20, 0.95)
+	var col_near := Color(0.20, 0.90, 1.0, 0.55)
+	var col_far := Color(0.18, 0.65, 0.95, 0.25)
+
+	for dx in range(-2, 3):
+		for dy in range(-1, 2):
+			for dz in range(-2, 3):
+				var is_cur: bool = (dx == 0 and dy == 0 and dz == 0)
+				var manh: int = absi(dx) + absi(dy) + absi(dz)
+				if manh > 3:
+					continue
+				var col: Color = col_cur if is_cur else (col_near if manh <= 1 else col_far)
+				var x0: float = float(bx + dx) * block_w
+				var y0: float = float(by + dy) * block_w
+				var z0: float = float(bz + dz) * block_w
+				var x1: float = x0 + block_w
+				var y1: float = y0 + block_w
+				var z1: float = z0 + block_w
+				var c000 := Vector3(x0, y0, z0)
+				var c100 := Vector3(x1, y0, z0)
+				var c110 := Vector3(x1, y1, z0)
+				var c010 := Vector3(x0, y1, z0)
+				var c001 := Vector3(x0, y0, z1)
+				var c101 := Vector3(x1, y0, z1)
+				var c111 := Vector3(x1, y1, z1)
+				var c011 := Vector3(x0, y1, z1)
+				var edges: Array[Vector3] = [
+					c000, c100, c100, c110, c110, c010, c010, c000,
+					c001, c101, c101, c111, c111, c011, c011, c001,
+					c000, c001, c100, c101, c110, c111, c010, c011,
+				]
+				st.set_color(col)
+				for v in edges:
+					st.add_vertex(v)
+
+	_chunk_debug_inst.mesh = st.commit()
+
+
+func set_chunk_debug_visible(vis: bool, px: float, py: float, pz: float = NAN) -> void:
 	chunk_debug_visible = vis
-	if is_instance_valid(_voxel_terrain):
-		_voxel_terrain.debug_draw_enabled = vis
-		_voxel_terrain.debug_draw_active_mesh_blocks = vis
+	_ensure_chunk_debug_overlay()
+	_chunk_debug_inst.visible = vis
+	if vis:
+		_last_debug_block = Vector3i(999999, 999999, 999999)
+		_rebuild_chunk_debug_grid(px, py, _resolve_ref_z(py, pz))
 
 
 func update_settings(next: AscentSettings, rebuild: bool, px: float, py: float, pz: float = NAN) -> void:
+	var lod_mode_changed: bool = (settings == null) or (next.voxel_lods_enabled != settings.voxel_lods_enabled)
+	var view_dist_changed: bool = (settings == null) or not is_equal_approx(next.render_distance, settings.render_distance)
 	settings = next.clone()
 	bounds = settings.get_stage_bounds()
 	_sync_terrain_shader_uniforms()
-	var view_dist: int = int(clampf(settings.render_distance * 1.65, 950.0, 2400.0))
-	if is_instance_valid(_voxel_viewer):
-		_voxel_viewer.view_distance = view_dist
-	if is_instance_valid(_voxel_terrain):
-		_voxel_terrain.view_distance = view_dist
-	_last_stream_dist = -1.0
+	var view_dist: float = clampf(settings.render_distance, 300.0, 1800.0)
+	if (lod_mode_changed or view_dist_changed) and not rebuild and is_instance_valid(_surface_terrain):
+		_apply_voxel_lod_profile(view_dist)
+	if view_dist_changed or rebuild:
+		_last_stream_dist = -1.0
 	if rebuild:
 		rebuild_all_chunks(px, py, pz)
 
@@ -337,7 +443,9 @@ func rebuild_all_chunks(px: float, py: float, pz: float = NAN) -> void:
 	active_chunks.clear()
 
 	voxel_gen.configure(settings)
-	_build_voxel_terrain_node()
+	_cached_voxel_graph = voxel_gen.build_voxel_generator_graph(VOXEL_SCALE)
+	_build_voxel_terrain_node(Vector3(px, py, _resolve_ref_z(py, pz)))
+	_rebuild_distant_mountain_lod(px)
 	update_streaming_chunks(px, py, false, 16, pz)
 
 
@@ -375,6 +483,11 @@ func get_ice_factor_at(x: float, y: float) -> float:
 func get_surface_material_at(x: float, y: float) -> String:
 	if y >= bounds.III + 4.0 and get_ice_factor_at(x, y) > 0.42:
 		return "ice"
+	if y >= bounds.IV + 50.0:
+		# Stage IV Above the Clouds: predominantly exposed wind-scoured dark basalt with sparse frost shelves
+		var bz4: float = voxel_gen.compute_base_z(y)
+		var frost_n: float = voxel_gen.noise_detail.get_noise_3d(x * 0.45, y * 0.45, bz4 * 0.45)
+		return "snow" if frost_n > 0.22 else "rock"
 	if y >= bounds.III - 18.0:
 		return "snow"
 	if y < bounds.II + 14.0:
@@ -401,55 +514,58 @@ static func _set_vis_range(inst: GeometryInstance3D, begin_d: float, end_d: floa
 func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 	var group := Node3D.new()
 
-	var tree_xforms: Array = payload["tree_xforms"]
-	for v_idx in tree_xforms.size():
-		var tx_list: Array = tree_xforms[v_idx]
-		if tx_list.is_empty():
+	var tree_counts: Array = payload["tree_counts"]
+	var tree_bufs: Array = payload["tree_bufs"]
+	for v_idx in tree_counts.size():
+		var t_cnt: int = int(tree_counts[v_idx])
+		if t_cnt <= 0:
 			continue
-		group.add_child(AscentWorldFeatures.make_prop_multimesh(trunk_meshes[v_idx], trunk_mat, tx_list))
-		var near_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(pine_foliage_meshes[v_idx], pine_mat, tx_list)
+		var t_buf: PackedFloat32Array = tree_bufs[v_idx]
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(trunk_meshes[v_idx], trunk_mat, t_cnt, t_buf))
+		var near_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_meshes[v_idx], pine_mat, t_cnt, t_buf)
 		_set_vis_range(near_f, 0.0, TREE_LOD_DIST)
 		group.add_child(near_f)
-		var far_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(pine_foliage_lod_meshes[v_idx], pine_mat, tx_list, false)
+		var far_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_lod_meshes[v_idx], pine_mat, t_cnt, t_buf, false)
 		_set_vis_range(far_f, TREE_LOD_DIST, 0.0)
 		group.add_child(far_f)
 
-	var snag_xforms: Array = payload["snag_xforms"]
-	if not snag_xforms.is_empty():
-		group.add_child(AscentWorldFeatures.make_prop_multimesh(snag_mesh, snag_mat, snag_xforms))
+	var snag_cnt: int = int(payload["snag_count"])
+	if snag_cnt > 0:
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(snag_mesh, snag_mat, snag_cnt, payload["snag_buf"]))
 
-	var grass_xforms: Array = payload["grass_xforms"]
-	if not grass_xforms.is_empty():
-		var g_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(grass_mesh, grass_mat, grass_xforms, false)
+	var grass_cnt: int = int(payload["grass_count"])
+	if grass_cnt > 0:
+		var g_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(grass_mesh, grass_mat, grass_cnt, payload["grass_buf"], false)
 		g_inst.extra_cull_margin = 4.0
 		_set_vis_range(g_inst, 0.0, GRASS_VIS_DIST)
 		group.add_child(g_inst)
 
-	var log_xforms: Array = payload["log_xforms"]
-	if not log_xforms.is_empty():
-		group.add_child(AscentWorldFeatures.make_prop_multimesh(log_mesh, log_mat, log_xforms))
+	var log_cnt: int = int(payload["log_count"])
+	if log_cnt > 0:
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(log_mesh, log_mat, log_cnt, payload["log_buf"]))
 
-	var boulder_xforms: Array = payload["boulder_xforms"]
-	for v_idx in boulder_xforms.size():
-		var b_list: Array = boulder_xforms[v_idx]
-		if b_list.is_empty():
+	var boulder_counts: Array = payload["boulder_counts"]
+	var boulder_bufs: Array = payload["boulder_bufs"]
+	for v_idx in boulder_counts.size():
+		var b_cnt: int = int(boulder_counts[v_idx])
+		if b_cnt <= 0:
 			continue
 		var cast_s: bool = (v_idx <= 2 or v_idx == 5 or v_idx == 6 or v_idx == 7)
-		var b_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh(boulder_meshes[v_idx], boulder_mat, b_list, cast_s)
+		var b_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(boulder_meshes[v_idx], boulder_mat, b_cnt, boulder_bufs[v_idx], cast_s)
 		if v_idx == 3 or v_idx == 4 or v_idx == 8:
 			_set_vis_range(b_inst, 0.0, SMALL_STONE_VIS_DIST)
 		group.add_child(b_inst)
 
-	var fp_xforms: Array = payload["flag_pole_xforms"]
-	if not fp_xforms.is_empty():
-		group.add_child(AscentWorldFeatures.make_prop_multimesh(flag_pole_mesh, trunk_mat, fp_xforms))
-		var fc_inst := AscentWorldFeatures.make_prop_multimesh(flag_pennant_mesh, flag_mat, payload["flag_cloth_xforms"])
+	var fp_cnt: int = int(payload["flag_pole_count"])
+	if fp_cnt > 0:
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(flag_pole_mesh, trunk_mat, fp_cnt, payload["flag_pole_buf"]))
+		var fc_inst := AscentWorldFeatures.make_prop_multimesh_from_buffer(flag_pennant_mesh, flag_mat, fp_cnt, payload["flag_cloth_buf"])
 		fc_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		group.add_child(fc_inst)
 
-	var ruin_xforms: Array = payload["ruin_xforms"]
-	if not ruin_xforms.is_empty():
-		group.add_child(AscentWorldFeatures.make_prop_multimesh(ruin_mesh, ruin_mat, ruin_xforms))
+	var ruin_cnt: int = int(payload["ruin_count"])
+	if ruin_cnt > 0:
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(ruin_mesh, ruin_mat, ruin_cnt, payload["ruin_buf"]))
 
 	var f_verts: PackedVector3Array = payload["fissure_verts"]
 	if not f_verts.is_empty():
@@ -507,13 +623,16 @@ func _enqueue_prop_chunk_async(cx: int, cz: int, key: Vector2i) -> void:
 	_active_task_ids.append(task_id)
 
 
-func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_budget: int = 8, pz: float = NAN) -> void:
-	# 1. Move native C++ VoxelViewer immediately — ZERO main-thread blocking on warps!
+func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_budget: int = 8, pz: float = NAN, _look_ahead: Vector3 = Vector3.ZERO) -> void:
+	# 1. Stream Dual Surface Nets terrain chunks asynchronously around the player
 	var ref_z: float = _resolve_ref_z(py, pz)
-	if is_instance_valid(_voxel_viewer):
-		var target_vpos := Vector3(px, py, ref_z)
-		if instant or _voxel_viewer.global_position.distance_squared_to(target_vpos) > 2.25:
-			_voxel_viewer.global_position = target_vpos
+	if is_instance_valid(_surface_terrain):
+		var dt: float = clampf(get_process_delta_time(), 0.004, 0.05)
+		_surface_terrain.call("update_streaming", Vector3(px, py, ref_z), dt, instant)
+	if chunk_debug_visible:
+		_rebuild_chunk_debug_grid(px, py, ref_z)
+	if absf(px - _distant_lod_center_x) > 1100.0:
+		_rebuild_distant_mountain_lod(px)
 
 	# 2. Release completed background prop tasks cleanly
 	for i in range(_active_task_ids.size() - 1, -1, -1):
@@ -523,7 +642,8 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 			_active_task_ids.remove_at(i)
 
 	var freed: int = 0
-	while not _free_queue.is_empty() and freed < 8:
+	var max_frees: int = 8 if instant else 2
+	while not _free_queue.is_empty() and freed < max_frees:
 		var fn: Node3D = _free_queue.pop_back()
 		if is_instance_valid(fn):
 			fn.queue_free()
@@ -604,9 +724,11 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 	in_flight_count = _in_flight.size()
 	_queue_mutex.unlock()
 
+	var prop_commit_start_us: int = Time.get_ticks_usec()
+	var max_prop_commits: int = 8 if instant else 1
 	var committed: int = 0
 	for rk in ready_keys:
-		if committed >= 8:
+		if committed >= max_prop_commits:
 			break
 		var payload: Dictionary = {}
 		_queue_mutex.lock()
@@ -618,6 +740,8 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		if not payload.is_empty() and int(payload["gen_id"]) == cur_gen:
 			_commit_prop_payload(payload)
 			committed += 1
+			if not instant and (Time.get_ticks_usec() - prop_commit_start_us) >= 1200:
+				break
 
 	if in_flight_count < _max_in_flight:
 		for key in _ordered_wanted:
@@ -702,22 +826,8 @@ func find_aimed_anchor(camera: Camera3D, px: float, py: float, max_dist: float =
 	return {"pos": best_anchor.pos, "normal": best_anchor.normal, "dist": best_dist}
 
 
-# Native Godot C++ Physics raycast against VoxelLodTerrain colliders with instant C++ SDF fallback!
+# Instant exact C++ SDF raycast (zero dependency on heavy Godot Physics trimesh BVH generation!)
 func _raycast_voxel(from: Vector3, to: Vector3) -> Dictionary:
-	if is_inside_tree():
-		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
-		if space != null:
-			var q := PhysicsRayQueryParameters3D.create(from, to, 1)
-			q.collide_with_areas = false
-			q.collide_with_bodies = true
-			var hit: Dictionary = space.intersect_ray(q)
-			if not hit.is_empty():
-				var hp: Vector3 = hit["position"]
-				return {
-					"pos": hp,
-					"normal": (hit["normal"] as Vector3).normalized(),
-					"dist": from.distance_to(hp),
-				}
 	var delta: Vector3 = to - from
 	var d_len: float = delta.length()
 	if d_len < 0.001:
@@ -762,15 +872,17 @@ func resolve_wall_spheres(
 	var out_vz: float = vz
 
 	# Exact 3D SDF sphere collision works in all 360 deg + overhangs + walk-in 3D caves!
+	# Only block on genuinely non-walkable steep walls (n.y < max_walk_ny) or true overhangs/ceilings (n.y < -0.15)
+	# so concave walkable transitions (like Stage I -> Stage II) never push the player back.
 	for sphere_y in [0.65, 1.32, 1.66]:
 		var s: float = voxel_gen.eval_sdf(out_px, out_py + sphere_y, out_pz)
 		if s < player_radius:
 			var n: Vector3 = voxel_gen.eval_normal(out_px, out_py + sphere_y, out_pz, 0.5)
-			if n.y < max_walk_ny or sphere_y > 1.2:
-				var pen: float = player_radius - s
+			if n.y < max_walk_ny or n.y < -0.15:
+				var pen: float = minf(player_radius - s, 1.25)
 				out_px += n.x * pen
 				out_pz += n.z * pen
-				if n.y < -0.20:
+				if n.y < -0.15:
 					out_py += n.y * pen
 				var dot_v: float = out_vx * n.x + out_vz * n.z
 				if dot_v < 0.0:
@@ -796,12 +908,14 @@ func resolve_vehicle_walls(
 	var out_vz: float = vz
 
 	var wall_r: float = clampf(body_radius * 0.62, 0.55, 0.85)
+	# Only push back against genuine steep cliffs (n.y < max_climb_ny) or low cave overhangs (n.y < -0.15),
+	# never unconditionally blocking drivable concave ramps.
 	for sphere_y in [0.68, 1.30]:
 		var s: float = voxel_gen.eval_sdf(out_px, out_py + sphere_y, out_pz)
 		if s < wall_r:
 			var n: Vector3 = voxel_gen.eval_normal(out_px, out_py + sphere_y, out_pz, 0.65)
-			if n.y < max_climb_ny or sphere_y > 1.0:
-				var pen: float = wall_r - s
+			if n.y < max_climb_ny or n.y < -0.15:
+				var pen: float = minf(wall_r - s, 1.40)
 				out_px += n.x * pen
 				out_pz += n.z * pen
 				var dot_v: float = out_vx * n.x + out_vz * n.z

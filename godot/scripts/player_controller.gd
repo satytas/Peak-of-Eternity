@@ -68,8 +68,19 @@ var storm_dir_z: float = 0.0
 var dev_active: bool = false
 var dev_fly: bool = false
 var dev_force_storm: bool = false
+var dev_light_on: bool = false
 var dev_speed_idx: int = 0
 var dev_speeds: Array[float] = [1.0, 4.0, 12.0]
+var _dev_spot_light: SpotLight3D
+var _dev_fill_light: OmniLight3D
+var _stream_lead := Vector3.ZERO
+var terrain_debug_mode: int = 0
+var _inspector_layer: CanvasLayer
+var _inspector_panel: PanelContainer
+var _inspector_title: Label
+var _inspector_legend: Label
+var _inspector_probe: Label
+var _inspector_probe_accum: float = 0.0
 
 var is_active: bool = false
 var has_started: bool = false
@@ -120,6 +131,9 @@ static func ensure_input_map() -> void:
 	_bind_keys("toggle_fly", [KEY_F])
 	_bind_keys("cycle_speed", [KEY_V])
 	_bind_keys("trigger_storm", [KEY_T])
+	_bind_keys("toggle_chunk_debug", [KEY_F3])
+	_bind_keys("toggle_terrain_inspector", [KEY_F4])
+	_bind_keys("toggle_voxel_lods", [KEY_L])
 	_bind_keys("toggle_fullscreen", [KEY_F11])
 	_bind_mouse("climb_left", MOUSE_BUTTON_LEFT)
 	_bind_mouse("climb_right", MOUSE_BUTTON_RIGHT)
@@ -172,6 +186,28 @@ func setup(
 	camera.rotation_order = EULER_ORDER_YXZ
 	camera.current = true
 
+	_dev_spot_light = SpotLight3D.new()
+	_dev_spot_light.name = "DevGodSpotLight"
+	_dev_spot_light.light_color = Color(0.96, 0.98, 1.0)
+	_dev_spot_light.light_energy = 14.0
+	_dev_spot_light.spot_range = 750.0
+	_dev_spot_light.spot_angle = 82.0
+	_dev_spot_light.spot_angle_attenuation = 0.55
+	_dev_spot_light.spot_attenuation = 1.15
+	_dev_spot_light.shadow_enabled = false
+	_dev_spot_light.visible = false
+	camera.add_child(_dev_spot_light)
+
+	_dev_fill_light = OmniLight3D.new()
+	_dev_fill_light.name = "DevGodFillLight"
+	_dev_fill_light.light_color = Color(0.88, 0.94, 1.0)
+	_dev_fill_light.light_energy = 2.8
+	_dev_fill_light.omni_range = 160.0
+	_dev_fill_light.omni_attenuation = 1.35
+	_dev_fill_light.shadow_enabled = false
+	_dev_fill_light.visible = false
+	camera.add_child(_dev_fill_light)
+
 	gear.setup(camera)
 
 	rover = RoverVehicle.new()
@@ -207,6 +243,7 @@ func _notification(what: int) -> void:
 
 
 func _exit_tree() -> void:
+	RenderingServer.global_shader_parameter_set("g_terrain_debug_mode", 0.0)
 	save_session()
 
 
@@ -317,10 +354,13 @@ func _load_session() -> bool:
 		var rz: float = pz if (want_in_car or stage_remapped) else float(d.get("rover_z", pz))
 		var ry: float = py if (want_in_car or stage_remapped) else maxf(float(d.get("rover_y", py)), world.get_surface_y_fast(rx, rz, py) + 0.25)
 		var ryaw: float = float(d.get("rover_yaw", yaw))
+		rover.deployed = true
+		rover.visible = true
 		rover.warp_to(rx, ry, rz, ryaw)
 		rover.headlights_on = bool(d.get("rover_headlights", false))
 		rover.spikes_deployed = bool(d.get("rover_spikes", false))
 		in_car = want_in_car
+		rover.occupied = in_car
 		if in_car:
 			rover.ignition_timer = 0.0
 
@@ -331,6 +371,10 @@ func _load_session() -> bool:
 func update_settings(next: AscentSettings) -> void:
 	var terrain_changed: bool = (
 		not is_equal_approx(next.overall_steepness, settings.overall_steepness)
+		or not is_equal_approx(next.stage1_steepness, settings.stage1_steepness)
+		or not is_equal_approx(next.stage2_steepness, settings.stage2_steepness)
+		or not is_equal_approx(next.stage3_steepness, settings.stage3_steepness)
+		or not is_equal_approx(next.stage4_steepness, settings.stage4_steepness)
 		or not is_equal_approx(next.cliff_coverage, settings.cliff_coverage)
 		or not is_equal_approx(next.pass_width, settings.pass_width)
 		or not is_equal_approx(next.cliff_relief, settings.cliff_relief)
@@ -347,6 +391,10 @@ func update_settings(next: AscentSettings) -> void:
 		or not is_equal_approx(next.canyon_winding, settings.canyon_winding)
 		or not is_equal_approx(next.cave_frequency, settings.cave_frequency)
 		or not is_equal_approx(next.stage_contrast, settings.stage_contrast)
+		or not is_equal_approx(next.warp_strength, settings.warp_strength)
+		or not is_equal_approx(next.biome_balance, settings.biome_balance)
+		or not is_equal_approx(next.boulder_strength, settings.boulder_strength)
+		or not is_equal_approx(next.bastion_height, settings.bastion_height)
 	)
 	var render_dist_changed: bool = not is_equal_approx(next.render_distance, settings.render_distance)
 	var vsync_changed: bool = next.vsync_enabled != settings.vsync_enabled
@@ -424,6 +472,8 @@ func set_terrain_lab_open(open: bool) -> void:
 	if open:
 		settings_open = true
 		pause_game()
+	if _inspector_panel != null:
+		_inspector_panel.visible = (not open) and (terrain_debug_mode > 0)
 
 
 func toggle_test_storm() -> void:
@@ -450,8 +500,151 @@ func toggle_test_storm() -> void:
 func toggle_chunk_debug() -> void:
 	var next_vis: bool = not world.chunk_debug_visible
 	world.set_chunk_debug_visible(next_vis, px, py, pz)
-	badge_triggered.emit("Voxel LOD Debug: ON" if next_vis else "Voxel LOD Debug: OFF")
+	badge_triggered.emit("Voxel Chunk Grid: ON (F3)" if next_vis else "Voxel Chunk Grid: OFF")
 	_emit_hud_immediate()
+
+
+func _ensure_inspector_hud() -> void:
+	if _inspector_layer != null:
+		return
+	_inspector_layer = CanvasLayer.new()
+	_inspector_layer.name = "TerrainInspectorHUD"
+	_inspector_layer.layer = 40
+	add_child(_inspector_layer)
+
+	_inspector_panel = PanelContainer.new()
+	_inspector_panel.anchor_left = 0.5
+	_inspector_panel.anchor_right = 0.5
+	_inspector_panel.anchor_top = 0.0
+	_inspector_panel.anchor_bottom = 0.0
+	_inspector_panel.offset_left = -360.0
+	_inspector_panel.offset_right = 360.0
+	_inspector_panel.offset_top = 12.0
+	_inspector_panel.offset_bottom = 94.0
+	_inspector_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.07, 0.11, 0.84)
+	sb.border_color = Color(0.28, 0.78, 0.96, 0.65)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 12.0
+	sb.content_margin_right = 12.0
+	sb.content_margin_top = 7.0
+	sb.content_margin_bottom = 7.0
+	_inspector_panel.add_theme_stylebox_override("panel", sb)
+	_inspector_panel.visible = false
+	_inspector_layer.add_child(_inspector_panel)
+
+	var vb := VBoxContainer.new()
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 3)
+	_inspector_panel.add_child(vb)
+
+	_inspector_title = Label.new()
+	_inspector_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_inspector_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_inspector_title.add_theme_font_size_override("font_size", 14)
+	_inspector_title.add_theme_color_override("font_color", Color(0.45, 0.92, 1.0, 1.0))
+	vb.add_child(_inspector_title)
+
+	_inspector_legend = Label.new()
+	_inspector_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_inspector_legend.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_inspector_legend.add_theme_font_size_override("font_size", 12)
+	_inspector_legend.add_theme_color_override("font_color", Color(0.88, 0.92, 0.96, 0.95))
+	vb.add_child(_inspector_legend)
+
+	_inspector_probe = Label.new()
+	_inspector_probe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_inspector_probe.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_inspector_probe.add_theme_font_size_override("font_size", 12)
+	_inspector_probe.add_theme_color_override("font_color", Color(1.0, 0.92, 0.56, 0.98))
+	vb.add_child(_inspector_probe)
+
+
+func cycle_terrain_inspector(turn_off: bool = false) -> void:
+	_ensure_inspector_hud()
+	if turn_off:
+		terrain_debug_mode = 0
+	else:
+		terrain_debug_mode = (terrain_debug_mode + 1) % 5
+	RenderingServer.global_shader_parameter_set("g_terrain_debug_mode", float(terrain_debug_mode))
+	_inspector_panel.visible = (terrain_debug_mode > 0) and not terrain_lab_open
+	_inspector_probe_accum = 1.0
+
+	match terrain_debug_mode:
+		0:
+			badge_triggered.emit("Terrain Inspector: OFF (F4)")
+		1:
+			_inspector_title.text = "F4 TERRAIN INSPECTOR [1/4] — KINK & FOLD DETECTOR  (F4: Next · Shift+F4: Off)"
+			_inspector_legend.text = "GREEN <10° Clean  |  YELLOW 10–20° Ridge  |  RED 20–35° Sharp Kink  |  MAGENTA >35° Fold/Pinch  |  Grid = 2.25m"
+			badge_triggered.emit("Terrain Inspector [1/4]: Kink & Fold Detector (F4: Cycle · Shift+F4: Off)")
+		2:
+			_inspector_title.text = "F4 TERRAIN INSPECTOR [2/4] — SLOPE & OVERHANG FOLD MAP  (F4: Next · Shift+F4: Off)"
+			_inspector_legend.text = "GREEN Walkable  |  YELLOW Scramble  |  ORANGE Cliff  |  CYAN Vertical Lip  |  MAGENTA Overhang Fold  |  Grid = 2.25m"
+			badge_triggered.emit("Terrain Inspector [2/4]: Slope & Overhang Map (F4: Cycle · Shift+F4: Off)")
+		3:
+			_inspector_title.text = "F4 TERRAIN INSPECTOR [3/4] — CHUNK & LOD SEAM MAP  (F4: Next · Shift+F4: Off)"
+			_inspector_legend.text = "Tint = 36m LOD0 Chunk  |  YELLOW Line = 36m Chunk Seam  |  CYAN Line = 72m LOD1 Seam  |  Grid = 2.25m"
+			badge_triggered.emit("Terrain Inspector [3/4]: Chunk & LOD Seam Map (F4: Cycle · Shift+F4: Off)")
+		4:
+			_inspector_title.text = "F4 TERRAIN INSPECTOR [4/4] — SMOOTH SDF NORMALS + VOXEL GRID  (F4: Next · Shift+F4: Off)"
+			_inspector_legend.text = "RGB = Smooth SDF Normal (X=Red, Y=Green, Z=Blue)  |  Dark Grid = 2.25m Voxel Cells"
+			badge_triggered.emit("Terrain Inspector [4/4]: Smooth Normals + Voxel Grid (F4: Cycle · Shift+F4: Off)")
+	_update_inspector_probe()
+
+
+func _update_inspector_probe() -> void:
+	if terrain_debug_mode <= 0 or _inspector_probe == null or camera == null or world == null or world.voxel_gen == null:
+		return
+	var orig: Vector3 = camera.global_position
+	var fwd: Vector3 = -camera.global_transform.basis.z
+	var hit: Dictionary = world.voxel_gen.raycast_sdf(orig, fwd, 220.0)
+	if hit.is_empty():
+		_inspector_probe.text = "AIM: Sky / >220m  |  Cam (%.1f, %.1f, %.1f)  — Point crosshair at terrain to inspect" % [orig.x, orig.y, orig.z]
+		return
+	var hp: Vector3 = hit["pos"] as Vector3
+	var dist_m: float = float(hit["dist"])
+	var info: Dictionary = world.voxel_gen.eval_debug_info(hp.x, hp.y, hp.z)
+	var n: Vector3 = info["normal"] as Vector3
+	var slope_deg: float = float(info["slope_deg"])
+	var tag: String = "OVERHANG!" if bool(info["overhang"]) else ("CLIFF" if n.y < 0.42 else ("SCRAMBLE" if n.y < 0.64 else "WALK"))
+	var cx36: int = int(floorf(hp.x / 36.0))
+	var cy36: int = int(floorf(hp.y / 36.0))
+	var cz36: int = int(floorf(hp.z / 36.0))
+	_inspector_probe.text = "AIM (%.1f, %.1f, %.1f) %.1fm S%d | Slope %.1f° ny=%.2f [%s] | cm=%.2f ip=%.2f rg=%.2f cave=%.2f | Chk36(%d,%d,%d)" % [
+		hp.x, hp.y, hp.z, dist_m, int(info["stage"]),
+		slope_deg, n.y, tag,
+		float(info["cm"]), float(info["ip"]), float(info["rg"]), float(info["cave"]),
+		cx36, cy36, cz36,
+	]
+
+
+func toggle_voxel_lods() -> void:
+	settings.voxel_lods_enabled = not settings.voxel_lods_enabled
+	settings.save_to_disk()
+	world.update_settings(settings, false, px, py, pz)
+	badge_triggered.emit(
+		"Terrain LODs: ON — 3-Tier Distance LODs (L)"
+		if settings.voxel_lods_enabled
+		else "Terrain LODs: OFF — Uniform Crisp Mesh (L)"
+	)
+	_emit_hud_immediate()
+
+
+func _sync_dev_light(elev: float, b: AscentSettings.StageBounds) -> void:
+	var active: bool = dev_light_on and dev_active and not in_car
+	if _dev_spot_light != null:
+		_dev_spot_light.visible = active
+		if active:
+			var night_boost: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
+			_dev_spot_light.light_energy = 14.0 + night_boost * 8.0
+	if _dev_fill_light != null:
+		_dev_fill_light.visible = active
+		if active:
+			var night_boost2: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
+			_dev_fill_light.light_energy = 2.8 + night_boost2 * 1.4
 
 
 func cycle_current_stage_fog() -> void:
@@ -498,6 +691,7 @@ func warp_to_stage(stage_num: int) -> void:
 	_rope_ctrl.reset_rope_state(rope, gear)
 	if in_car and rover != null:
 		rover.warp_to(px, py, pz, yaw)
+	_stream_lead = Vector3.ZERO
 	world.update_streaming_chunks(px, py, true, 16, pz)
 	save_session()
 	_emit_hud_immediate()
@@ -543,9 +737,9 @@ func toggle_car(from_ui: bool = false) -> void:
 		var dist_to_rover: float = Vector3(px - rover.pos.x, py - rover.pos.y, pz - rover.pos.z).length()
 		if not rover.deployed or dist_to_rover > 9.0:
 			rover.spawn_at_player(px, py, pz, yaw)
-			badge_triggered.emit("Snow Crawler Deployed! Shift: Boost · Space: Float · Hold R: Spikes · L: Lights")
+			badge_triggered.emit("Snow Crawler Deployed! Shift: Boost · Space: Float · Hold R: Spikes · Z: Lights")
 		else:
-			badge_triggered.emit("Entered Snow Crawler · Shift: Boost · Space: Float · Hold R: Spikes · L: Lights · E: Exit")
+			badge_triggered.emit("Entered Snow Crawler · Shift: Boost · Space: Float · Hold R: Spikes · Z: Lights · E: Exit")
 		in_car = true
 		rover.occupied = true
 		yaw = rover.car_yaw
@@ -593,6 +787,7 @@ func _respawn_at_base() -> void:
 	right_pick.planted = false
 	_climb_ctrl.reset(py)
 	_rope_ctrl.reset_rope_state(rope, gear)
+	_stream_lead = Vector3.ZERO
 	world.update_streaming_chunks(px, py, true, 16, pz)
 	save_session()
 	badge_triggered.emit("Critical Fall — Returned to Timberline Base (Best: %.1f m)" % best_elevation)
@@ -715,10 +910,28 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_car"):
 		toggle_car()
 		return
-	elif in_car and rover != null and event.is_action_pressed("toggle_headlights"):
-		var hl_on: bool = rover.toggle_headlights(audio)
-		badge_triggered.emit("Crawler Headlights: ON" if hl_on else "Crawler Headlights: OFF")
-		_emit_hud_immediate()
+	elif event.is_action_pressed("toggle_headlights"):
+		if in_car and rover != null:
+			var hl_on: bool = rover.toggle_headlights(audio)
+			badge_triggered.emit("Crawler Headlights: ON" if hl_on else "Crawler Headlights: OFF")
+			_emit_hud_immediate()
+			return
+		elif dev_active:
+			dev_light_on = not dev_light_on
+			if audio != null:
+				audio.play_headlight_switch(dev_light_on)
+			_sync_dev_light(maxf(0.0, py), world.get_bounds())
+			badge_triggered.emit("God Mode Floodlight: ON (Z)" if dev_light_on else "God Mode Floodlight: OFF")
+			_emit_hud_immediate()
+			return
+	elif event.is_action_pressed("toggle_chunk_debug"):
+		toggle_chunk_debug()
+		return
+	elif event.is_action_pressed("toggle_terrain_inspector"):
+		cycle_terrain_inspector(Input.is_key_pressed(KEY_SHIFT))
+		return
+	elif event.is_action_pressed("toggle_voxel_lods"):
+		toggle_voxel_lods()
 		return
 	elif event.is_action_pressed("jump"):
 		if in_car:
@@ -762,9 +975,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			regen_delay = 0.0
 			left_stamina = max_stamina
 			right_stamina = max_stamina
-			badge_triggered.emit("Dev Mode: ON (God Mode + Inf Stamina)")
+			badge_triggered.emit("Dev Mode: ON (F: Fly · V: Speed · Z: Floodlight · F3: Chunks · F4: Inspect · L: LODs)")
 		else:
+			dev_light_on = false
 			badge_triggered.emit("Dev Mode: OFF")
+		_sync_dev_light(maxf(0.0, py), world.get_bounds())
 		_emit_hud_immediate()
 	elif dev_active:
 		if event.is_action_pressed("toggle_fly"):
@@ -1242,8 +1457,16 @@ func _process(delta: float) -> void:
 			left_stamina, right_stamina, rope, px, py, pz,
 			world, storm_strength, storm_dir_x, storm_dir_z
 		)
+	_sync_dev_light(elev, b)
+	var target_lead := Vector3.ZERO
+	if is_active and not settings_open:
+		var step_disp := Vector3(px - _prev_px, py - _prev_py, pz - _prev_pz)
+		var step_vel: Vector3 = step_disp / maxf(dt, 0.001)
+		if step_vel.length() > 12.0 and step_vel.length() < 650.0:
+			target_lead = step_vel * 0.75
+	_stream_lead = _stream_lead.lerp(target_lead, minf(1.0, 5.0 * dt))
 	var chunk_budget: int = 28 if (dev_active and dev_fly) else (24 if in_car else 16)
-	world.update_streaming_chunks(px, py, false, chunk_budget, pz)
+	world.update_streaming_chunks(px, py, false, chunk_budget, pz, _stream_lead)
 	_session_save_accum += dt
 	if _session_save_accum >= 2.5:
 		_session_save_accum = 0.0
@@ -1260,6 +1483,12 @@ func _process(delta: float) -> void:
 	if stage_index != current_stage_idx:
 		current_stage_idx = stage_index
 		stage_changed.emit(stage_index, spec.sub, spec.stage_name)
+
+	if terrain_debug_mode > 0:
+		_inspector_probe_accum += dt
+		if _inspector_probe_accum >= 0.10:
+			_inspector_probe_accum = 0.0
+			_update_inspector_probe()
 
 	if hud_accum >= 0.045 or in_range != last_in_range or aim_anchor != last_aim_anchor:
 		hud_accum = 0.0

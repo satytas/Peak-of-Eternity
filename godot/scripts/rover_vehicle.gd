@@ -881,10 +881,13 @@ func _sample_wheels_and_normal(dt: float, world: MountainWorld) -> void:
 			var local_wheel_off: float = (wy - w_plane.y) * terrain_normal.y - susp_off
 			wheel_y_offs[i] = lerpf(wheel_y_offs[i], clampf(local_wheel_off, -0.14, 0.11), minf(1.0, 12.0 * dt))
 
-			if grounded and not spikes_deployed and absf(wy - w_plane.y) < 0.78 and _fx != null:
+			if grounded and not spikes_deployed and absf(wy - w_plane.y) < 0.52 and _fx != null:
 				var wn := Vector3(float(wh["nx"]), float(wh["ny"]), float(wh["nz"])).normalized()
-				var hit_pt := Vector3(w_plane.x, wy, w_plane.z)
-				_fx.stamp_track_for_wheel(i, hit_pt, wn, _car_basis, speed_mps, world)
+				if wn.y >= 0.25:
+					var hit_pt := Vector3(w_plane.x, wy, w_plane.z)
+					_fx.stamp_track_for_wheel(i, hit_pt, wn, _car_basis, speed_mps, world)
+				else:
+					_fx.reset_wheel_track(i)
 			elif not grounded and _fx != null:
 				_fx.reset_wheel_track(i)
 		else:

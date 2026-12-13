@@ -862,19 +862,48 @@ static func populate_chunk_features(
 	}
 
 
-static func make_prop_multimesh(mesh_res: Mesh, mat: ShaderMaterial, xforms: Array, cast_shadows: bool = true) -> MultiMeshInstance3D:
+static func pack_xforms_buffer(xforms: Array) -> PackedFloat32Array:
+	var n: int = xforms.size()
+	var buf := PackedFloat32Array()
+	if n <= 0:
+		return buf
+	buf.resize(n * 12)
+	for i in n:
+		var t: Transform3D = xforms[i]
+		var b: Basis = t.basis
+		var o: Vector3 = t.origin
+		var k: int = i * 12
+		buf[k + 0] = b.x.x
+		buf[k + 1] = b.y.x
+		buf[k + 2] = b.z.x
+		buf[k + 3] = o.x
+		buf[k + 4] = b.x.y
+		buf[k + 5] = b.y.y
+		buf[k + 6] = b.z.y
+		buf[k + 7] = o.y
+		buf[k + 8] = b.x.z
+		buf[k + 9] = b.y.z
+		buf[k + 10] = b.z.z
+		buf[k + 11] = o.z
+	return buf
+
+
+static func make_prop_multimesh_from_buffer(mesh_res: Mesh, mat: ShaderMaterial, count: int, buf: PackedFloat32Array, cast_shadows: bool = true) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = mesh_res
-	mm.instance_count = xforms.size()
-	for i in xforms.size():
-		mm.set_instance_transform(i, xforms[i])
+	mm.instance_count = count
+	mm.buffer = buf
 	var inst := MultiMeshInstance3D.new()
 	inst.multimesh = mm
 	inst.material_override = mat
 	inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	inst.extra_cull_margin = 14.0
 	return inst
+
+
+static func make_prop_multimesh(mesh_res: Mesh, mat: ShaderMaterial, xforms: Array, cast_shadows: bool = true) -> MultiMeshInstance3D:
+	return make_prop_multimesh_from_buffer(mesh_res, mat, xforms.size(), pack_xforms_buffer(xforms), cast_shadows)
 
 
 static func build_chunk_debug_lines_mesh(cx: int, band_idx: int, heights: PackedFloat32Array, sub_y: int = 1) -> ArrayMesh:
@@ -925,6 +954,62 @@ static func build_chunk_debug_lines_mesh(cx: int, band_idx: int, heights: Packed
 	return m
 
 
+static func _fractf(v: float) -> float:
+	return v - floorf(v)
+
+
+static func _shader_hash21(px: float, py: float) -> float:
+	var x: float = _fractf(px * 127.1)
+	var y: float = _fractf(py * 311.7)
+	var d: float = x * (x + 41.7) + y * (y + 41.7)
+	x += d
+	y += d
+	return _fractf(x * y)
+
+
+static func _shader_noise2d(px: float, py: float) -> float:
+	var ix: float = floorf(px)
+	var iy: float = floorf(py)
+	var fx: float = px - ix
+	var fy: float = py - iy
+	var ux: float = fx * fx * (3.0 - 2.0 * fx)
+	var uy: float = fy * fy * (3.0 - 2.0 * fy)
+	var a: float = _shader_hash21(ix, iy)
+	var b: float = _shader_hash21(ix + 1.0, iy)
+	var c: float = _shader_hash21(ix, iy + 1.0)
+	var d: float = _shader_hash21(ix + 1.0, iy + 1.0)
+	return lerpf(lerpf(a, b, ux), lerpf(c, d, ux), uy)
+
+
+# Exact 1:1 mirror of stage1_treeline_warp() in voxel_terrain.gdshader
+static func stage1_treeline_warp(wx: float, wz: float) -> float:
+	var n1: float = _shader_noise2d(wx * 0.0052 + 3.1, wz * 0.0052 - 1.7) - 0.5
+	var n2: float = _shader_noise2d(wx * 0.0135 - 6.4, wz * 0.0135 + 4.9) - 0.5
+	return n1 * 64.0 + n2 * 24.0
+
+
+# Exact 1:1 mirror of stage1_trail_metrics().x in voxel_terrain.gdshader
+static func eval_stage1_trail_weight(wx: float, wy: float, wz: float, stage2_y: float) -> float:
+	var elev_mask: float = (1.0 - AscentMath.smoothstep_val(stage2_y - 10.0, stage2_y + 14.0, wy)) * AscentMath.smoothstep_val(-32.0, -8.0, wy)
+	if elev_mask <= 0.001:
+		return 0.0
+	var main_cx: float = -4.0 + sin(wz * 0.0042 + 0.35) * 44.0 + sin(wz * 0.0108 - 1.15) * 19.0 + cos(wz * 0.0021 + 0.80) * 28.0
+	var main_w: float = 4.6 + sin(wz * 0.017 + 0.6) * 0.85
+	var d_main: float = absf(wx - main_cx) / main_w
+
+	var west_cx: float = -165.0 + sin(wz * 0.0051 - 0.90) * 52.0 + cos(wz * 0.0124 + 1.40) * 18.0
+	var d_west: float = absf(wx - west_cx) / 3.8
+
+	var east_cx: float = 195.0 + cos(wz * 0.0046 + 1.25) * 48.0 + sin(wz * 0.0115 - 0.70) * 17.0
+	var d_east: float = absf(wx - east_cx) / 3.8
+
+	var d_min: float = minf(d_main, minf(d_west, d_east))
+	if d_min > 1.55:
+		return 0.0
+	var edge_jit: float = (_shader_noise2d(wx * 0.095 + 2.7, wz * 0.095 - 5.3) - 0.5) * 0.28
+	return (1.0 - AscentMath.smoothstep_val(0.68, 1.20, d_min + edge_jit)) * elev_mask
+
+
 static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: AscentVoxelGen) -> Dictionary:
 	var chunk_w: float = 80.0
 	var chunk_d: float = 80.0
@@ -958,17 +1043,21 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 	var fissure_norms := PackedVector3Array()
 	var fissure_uvs := PackedVector2Array()
 
-	# Stage I Cold Alpine Conifer Forest
-	if y_max_est >= -80.0 and y_min_est < b.II + 28.0:
-		for _i in 22:
+	# Stage I Cold Alpine Conifer Forest (1:1 synced with shader treeline warp + cleared along winding trails!)
+	if y_max_est >= -80.0 and y_min_est < b.II + 56.0:
+		for _i in 24:
 			var tx: float = x_start + rng.randf() * chunk_w
 			var tz: float = z_start + rng.randf() * chunk_d
 			var ty: float = vg.find_surface_y_at(tx, tz)
-			if ty < -80.0 or ty > b.II + 24.0:
+			if ty < -80.0 or ty > b.II + 54.0:
 				continue
-			var tree_warp: float = vg.noise_macro.get_noise_3d(tx * 1.4, ty * 1.4, tz * 1.4) * 55.0
-			var tree_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 24.0, b.II + 10.0, ty + tree_warp)
+			var tree_soil_y: float = ty + stage1_treeline_warp(tx, tz)
+			if tree_soil_y > b.II + 14.0:
+				continue
+			var tree_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 20.0, b.II + 14.0, tree_soil_y)
 			if rng.randf() > tree_prob:
+				continue
+			if eval_stage1_trail_weight(tx, ty, tz, b.II) > 0.10:
 				continue
 			var t_norm: Vector3 = vg.eval_normal(tx, ty, tz)
 			if t_norm.y < 0.72:
@@ -976,52 +1065,117 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			if sqrt(tx * tx + (tz - spawn_z) * (tz - spawn_z)) < 16.0:
 				continue
 
+			# Sample trunk footprint ring (±0.85m) to match exact voxel hillside elevation & reject sharp cliff edges
+			var ty_px: float = vg.find_surface_y_at(tx + 0.85, tz, ty)
+			var ty_mx: float = vg.find_surface_y_at(tx - 0.85, tz, ty)
+			var ty_pz: float = vg.find_surface_y_at(tx, tz + 0.85, ty)
+			var ty_mz: float = vg.find_surface_y_at(tx, tz - 0.85, ty)
+			var ty_min: float = minf(ty, minf(minf(ty_px, ty_mx), minf(ty_pz, ty_mz)))
+			var ty_max: float = maxf(ty, maxf(maxf(ty_px, ty_mx), maxf(ty_pz, ty_mz)))
+			if ty_max - ty_min > 1.85:
+				continue
+			# Seat base slightly below average-to-low perimeter; deep -1.35m trunk root skirt hides any downhill gap
+			var tree_seat_y: float = clampf(lerpf(ty, ty_min, 0.45) - 0.06, ty - 0.52, ty - 0.05)
+
 			var kind_roll: float = rng.randf()
 			var rot_y: float = rng.randf() * TAU
 			var alt_mod: float = 0.72 + 0.30 * tree_prob
-			var lean_x: float = (rng.randf() - 0.5) * 0.052
-			var lean_z: float = (rng.randf() - 0.5) * 0.052
+			var lean_x: float = (rng.randf() - 0.5) * 0.045
+			var lean_z: float = (rng.randf() - 0.5) * 0.045
 			if kind_roll < 0.42:
 				var sc0: float = (0.82 + rng.randf() * 0.88) * alt_mod
 				var h0: float = 0.84 + rng.randf() * 0.38
 				var w0: float = 0.86 + rng.randf() * 0.30
 				var tb0 := Basis.from_euler(Vector3(lean_x, rot_y, lean_z)).scaled(Vector3(sc0 * w0, sc0 * h0, sc0 * (2.0 - w0)))
-				tree_xforms[0].append(Transform3D(tb0, Vector3(tx, ty - 0.28 * sc0, tz)))
+				tree_xforms[0].append(Transform3D(tb0, Vector3(tx, tree_seat_y, tz)))
 				obstacles.append(ObstacleData.new(tx, ty, tz, 0.50 * sc0, ty + 10.0 * sc0))
 			elif kind_roll < 0.76:
 				var sc1: float = (0.80 + rng.randf() * 0.86) * alt_mod
 				var h1: float = 0.84 + rng.randf() * 0.40
 				var w1: float = 0.85 + rng.randf() * 0.32
 				var tb1 := Basis.from_euler(Vector3(lean_x, rot_y, lean_z)).scaled(Vector3(sc1 * w1, sc1 * h1, sc1 * (2.0 - w1)))
-				tree_xforms[1].append(Transform3D(tb1, Vector3(tx, ty - 0.25 * sc1, tz)))
+				tree_xforms[1].append(Transform3D(tb1, Vector3(tx, tree_seat_y, tz)))
 				obstacles.append(ObstacleData.new(tx, ty, tz, 0.42 * sc1, ty + 9.0 * sc1))
 			elif kind_roll < 0.93:
 				var sc2: float = (0.82 + rng.randf() * 0.74) * alt_mod
 				var h2: float = 0.86 + rng.randf() * 0.32
 				var tb2 := Basis.from_euler(Vector3(lean_x * 1.1, rot_y, lean_z * 1.1)).scaled(Vector3(sc2, sc2 * h2, sc2))
-				tree_xforms[2].append(Transform3D(tb2, Vector3(tx, ty - 0.24 * sc2, tz)))
+				tree_xforms[2].append(Transform3D(tb2, Vector3(tx, tree_seat_y, tz)))
 				obstacles.append(ObstacleData.new(tx, ty, tz, 0.44 * sc2, ty + 7.5 * sc2))
 			else:
 				var sc_s: float = (0.88 + rng.randf() * 0.78) * alt_mod
-				var snag_basis := Basis.from_euler(Vector3((rng.randf() - 0.5) * 0.08, rot_y, (rng.randf() - 0.5) * 0.08)).scaled(Vector3(sc_s, sc_s, sc_s))
-				snag_xforms.append(Transform3D(snag_basis, Vector3(tx, ty - 0.22 * sc_s, tz)))
+				var snag_basis := Basis.from_euler(Vector3((rng.randf() - 0.5) * 0.06, rot_y, (rng.randf() - 0.5) * 0.06)).scaled(Vector3(sc_s, sc_s, sc_s))
+				snag_xforms.append(Transform3D(snag_basis, Vector3(tx, tree_seat_y, tz)))
 				obstacles.append(ObstacleData.new(tx, ty, tz, 0.38 * sc_s, ty + 6.0 * sc_s))
 
-	# Stage I Lush Billowing 3D Meadow Grass
-	if y_max_est >= -30.0 and y_min_est < b.II + 10.0:
-		for _gi in 240:
+	# Hardy stray treeline conifers past the main treeline (1:1 aligned with stage1_stray_tree_patch() soil/moss rings!)
+	if y_max_est >= b.II - 24.0 and y_min_est <= b.II + 100.0:
+		var stray_cell: float = 28.0
+		var scx_min: int = int(floorf(x_start / stray_cell))
+		var scx_max: int = int(floorf((x_start + chunk_w - 0.01) / stray_cell))
+		var scz_min: int = int(floorf(z_start / stray_cell))
+		var scz_max: int = int(floorf((z_start + chunk_d - 0.01) / stray_cell))
+		for scz in range(scz_min, scz_max + 1):
+			for scx in range(scx_min, scx_max + 1):
+				var fcx: float = float(scx)
+				var fcz: float = float(scz)
+				if _shader_hash21(fcx + 19.3, fcz - 7.1) <= 0.68:
+					continue
+				var px_c: float = (fcx + 0.34 + 0.32 * _shader_hash21(fcx - 3.7, fcz + 14.2)) * stray_cell
+				var pz_c: float = (fcz + 0.34 + 0.32 * _shader_hash21(fcx + 27.9, fcz - 11.4)) * stray_cell
+				if px_c < x_start or px_c >= x_start + chunk_w or pz_c < z_start or pz_c >= z_start + chunk_d:
+					continue
+				var py_c: float = vg.find_surface_y_at(px_c, pz_c)
+				var p_soil_y: float = py_c + stage1_treeline_warp(px_c, pz_c)
+				if p_soil_y < b.II + 14.0 or p_soil_y > b.II + 54.0:
+					continue
+				if eval_stage1_trail_weight(px_c, py_c, pz_c, b.II) > 0.10:
+					continue
+				var p_norm: Vector3 = vg.eval_normal(px_c, py_c, pz_c)
+				if p_norm.y < 0.68:
+					continue
+				var pocket_count: int = 2 if _shader_hash21(fcx + 41.2, fcz + 17.8) > 0.58 else 1
+				for pi_s in pocket_count:
+					var ang_s: float = _shader_hash21(fcx + float(pi_s) * 9.1, fcz - 3.3) * TAU
+					var dist_s: float = 0.0 if pi_s == 0 else (1.8 + 1.4 * _shader_hash21(fcx - 5.4, fcz + float(pi_s) * 11.7))
+					var stx: float = px_c + cos(ang_s) * dist_s
+					var stz: float = pz_c + sin(ang_s) * dist_s
+					var sty: float = py_c if pi_s == 0 else vg.find_surface_y_at(stx, stz, py_c)
+					if vg.eval_normal(stx, sty, stz).y < 0.66:
+						continue
+					var sty_lo: float = minf(sty, minf(vg.find_surface_y_at(stx + 0.85, stz, sty), vg.find_surface_y_at(stx - 0.85, stz, sty)))
+					if sty - sty_lo > 1.2:
+						continue
+					var s_seat: float = clampf(lerpf(sty, sty_lo, 0.5) - 0.08, sty - 0.55, sty - 0.06)
+					var s_sc: float = 0.68 + _shader_hash21(fcx + float(pi_s) * 3.7, fcz + 6.9) * 0.44
+					var s_rot: float = _shader_hash21(fcx - 8.2, fcz + float(pi_s) * 5.3) * TAU
+					var s_kind: int = 2 if _shader_hash21(fcx + 12.1, fcz - float(pi_s) * 4.7) > 0.45 else 1
+					var s_basis := Basis.from_euler(Vector3((rng.randf() - 0.5) * 0.07, s_rot, (rng.randf() - 0.5) * 0.07)).scaled(Vector3(s_sc, s_sc * 0.92, s_sc))
+					tree_xforms[s_kind].append(Transform3D(s_basis, Vector3(stx, s_seat, stz)))
+					obstacles.append(ObstacleData.new(stx, sty, stz, 0.42 * s_sc, sty + 7.2 * s_sc))
+
+	# Stage I Lush Billowing 3D Meadow Grass (synced to organic treeline warp, winding trails & bare-earth clearings!)
+	if y_max_est >= -30.0 and y_min_est < b.II + 46.0:
+		for _gi in 420:
 			var gx: float = x_start + rng.randf() * chunk_w
 			var gz: float = z_start + rng.randf() * chunk_d
 			var gy: float = vg.find_surface_y_at(gx, gz)
-			if gy < -28.0 or gy > b.II + 4.0:
+			if gy < -28.0 or gy > b.II + 44.0:
 				continue
-			var grass_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 24.0, b.II + 4.0, gy)
+			var grass_soil_y: float = gy + stage1_treeline_warp(gx, gz)
+			var grass_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 26.0, b.II + 2.0, grass_soil_y)
 			if rng.randf() > grass_prob:
 				continue
-			var slope_up: Vector3 = vg.eval_normal(gx, gy, gz)
-			if slope_up.y < 0.72:
+			if eval_stage1_trail_weight(gx, gy, gz, b.II) > 0.28:
+				continue
+			# Clear 3D grass on bare pine-duff / warm-earth forest clearings so soil patches read cleanly
+			if _shader_noise2d(gx * 0.016 - 11.4, gz * 0.016 + 8.9) > 0.68:
 				continue
 			if sqrt(gx * gx + (gz - spawn_z) * (gz - spawn_z)) < 1.8:
+				continue
+
+			var slope_up: Vector3 = vg.eval_normal(gx, gy, gz, 0.55)
+			if slope_up.y < 0.74:
 				continue
 
 			var slope_right: Vector3 = slope_up.cross(Vector3.FORWARD).normalized()
@@ -1030,9 +1184,11 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			var slope_fwd: Vector3 = slope_right.cross(slope_up).normalized()
 			var slope_basis := Basis(slope_right, slope_up, slope_fwd)
 
-			var g_sc: float = 0.90 + rng.randf() * 0.80
-			var g_h: float = 0.65 + rng.randf() * 0.80
+			var patch_h: float = AscentMath.smoothstep_val(0.28, 0.78, _shader_noise2d(gx * 0.024 - 3.1, gz * 0.024 + 7.4))
+			var g_sc: float = 0.84 + rng.randf() * 0.48
+			var g_h: float = lerpf(0.62, 1.38, patch_h) * (0.84 + rng.randf() * 0.34)
 			var g_basis := slope_basis.rotated(slope_up, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc * g_h, g_sc))
+			# Seat slightly below SDF surface so tuft roots tuck cleanly into soil across gentle slopes
 			grass_xforms.append(Transform3D(g_basis, Vector3(gx, gy - 0.06, gz)))
 
 	# Stage I Fallen Conifer Logs
@@ -1040,28 +1196,36 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 		var lx: float = x_start + rng.randf() * chunk_w
 		var lz: float = z_start + rng.randf() * chunk_d
 		var ly: float = vg.find_surface_y_at(lx, lz)
-		if ly >= -18.0 and ly <= b.II + 4.0:
+		if ly >= -18.0 and ly + stage1_treeline_warp(lx, lz) <= b.II + 6.0 and eval_stage1_trail_weight(lx, ly, lz, b.II) <= 0.16:
 			var l_up: Vector3 = vg.eval_normal(lx, ly, lz)
-			if l_up.y >= 0.82 and sqrt(lx * lx + (lz - spawn_z) * (lz - spawn_z)) >= 18.0:
+			if l_up.y >= 0.84 and sqrt(lx * lx + (lz - spawn_z) * (lz - spawn_z)) >= 18.0:
 				var sc_l: float = 0.90 + rng.randf() * 0.36
 				var yaw_l: float = rng.randf() * TAU
 				var l_right: Vector3 = l_up.cross(Vector3.FORWARD).normalized()
 				var l_fwd: Vector3 = l_right.cross(l_up).normalized()
 				var l_rot := Basis(l_right, l_up, l_fwd).rotated(l_up, yaw_l)
-				log_xforms.append(Transform3D(l_rot.scaled(Vector3(sc_l, sc_l, sc_l)), Vector3(lx, ly - 0.14 * sc_l, lz)))
-				for seg_off in [-6.0, -3.0, 0.0, 3.0, 6.0]:
-					var w_off: Vector3 = l_rot * Vector3(seg_off * sc_l, 0.0, 0.0)
-					obstacles.append(ObstacleData.new(lx + w_off.x, ly + w_off.y, lz + w_off.z, 0.36 * sc_l, ly + w_off.y + 0.46 * sc_l))
+				# Verify both log ends sit close to terrain so fallen logs never bridge over dips
+				var end_a: Vector3 = Vector3(lx, ly, lz) + l_rot * Vector3(-6.5 * sc_l, 0.0, 0.0)
+				var end_b: Vector3 = Vector3(lx, ly, lz) + l_rot * Vector3(6.5 * sc_l, 0.0, 0.0)
+				var ya: float = vg.find_surface_y_at(end_a.x, end_a.z, ly)
+				var yb: float = vg.find_surface_y_at(end_b.x, end_b.z, ly)
+				if absf(ya - end_a.y) < 0.85 and absf(yb - end_b.y) < 0.85:
+					var log_y: float = minf(ly, (ya + yb) * 0.5) - 0.12 * sc_l
+					log_xforms.append(Transform3D(l_rot.scaled(Vector3(sc_l, sc_l, sc_l)), Vector3(lx, log_y, lz)))
+					for seg_off in [-6.0, -3.0, 0.0, 3.0, 6.0]:
+						var w_off: Vector3 = l_rot * Vector3(seg_off * sc_l, 0.0, 0.0)
+						obstacles.append(ObstacleData.new(lx + w_off.x, log_y + w_off.y, lz + w_off.z, 0.36 * sc_l, log_y + w_off.y + 0.46 * sc_l))
 
-	# Large Faceted Granite Boulders across all 4 stages
-	if y_max_est >= -40.0:
+	# Stage I Large Faceted Granite Boulders (kept strictly in Stage I & off winding trails; Stages II-IV stay clean rock/snow)
+	if y_max_est >= -40.0 and y_min_est < b.II:
 		for sz_q in 2:
 			for sx_q in 2:
 				var bx: float = x_start + (float(sx_q) + rng.randf()) * half_w
 				var bz: float = z_start + (float(sz_q) + rng.randf()) * half_d
 				var by: float = vg.find_surface_y_at(bx, bz)
-				var b_chance: float = 0.08 if by < b.II + 12.0 else 0.22
-				if rng.randf() >= b_chance or by < -40.0:
+				if by < -40.0 or by >= b.II or rng.randf() >= 0.08:
+					continue
+				if eval_stage1_trail_weight(bx, by, bz, b.II) > 0.16:
 					continue
 				var b_norm: Vector3 = vg.eval_normal(bx, by, bz)
 				if b_norm.y >= 0.62 and sqrt(bx * bx + (bz - spawn_z) * (bz - spawn_z)) >= 16.0:
@@ -1075,12 +1239,14 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 					obstacles.append(ObstacleData.new(bx, by, bz, rad * 0.94, by + rad * 0.65))
 
 	# Stage I Clustered Alpine Outcrops
-	if y_max_est >= -30.0 and y_min_est < b.II + 18.0:
+	if y_max_est >= -30.0 and y_min_est < b.II:
 		for _ri in 3:
 			var stx: float = x_start + rng.randf() * chunk_w
 			var stz: float = z_start + rng.randf() * chunk_d
 			var sty: float = vg.find_surface_y_at(stx, stz)
-			if sty < -28.0 or sty > b.II + 12.0:
+			if sty < -28.0 or sty >= b.II:
+				continue
+			if eval_stage1_trail_weight(stx, sty, stz, b.II) > 0.16:
 				continue
 			if vg.eval_normal(stx, sty, stz).y < 0.70 or sqrt(stx * stx + (stz - spawn_z) * (stz - spawn_z)) < 12.0:
 				continue
@@ -1092,40 +1258,7 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			if s_rad > 1.15:
 				obstacles.append(ObstacleData.new(stx, sty, stz, s_rad * 0.85, sty + s_rad * (0.42 if (s_var == 3 or s_var == 6) else 0.72)))
 
-	# Expedition Marker Flags (Stage II-III)
-	if y_max_est >= b.II + 20.0 and y_min_est < b.IV:
-		for sz_q in 2:
-			for sx_q in 2:
-				if rng.randf() >= 0.08:
-					continue
-				var fx: float = x_start + (float(sx_q) + rng.randf()) * half_w
-				var fz: float = z_start + (float(sz_q) + rng.randf()) * half_d
-				var fy: float = vg.find_surface_y_at(fx, fz)
-				if fy < b.II + 20.0 or fy >= b.IV or vg.eval_normal(fx, fy, fz).y < 0.55:
-					continue
-				var f_basis := Basis.from_euler(Vector3(0.0, rng.randf() * TAU, (rng.randf() - 0.5) * 0.2))
-				var f_pos := Vector3(fx, fy - 0.12, fz)
-				flag_pole_xforms.append(Transform3D(f_basis, f_pos))
-				flag_cloth_xforms.append(Transform3D(f_basis, f_pos + f_basis * Vector3(0.0, 3.15, 0.0)))
-
-	# Stage IV Monoliths / Ruins
-	if y_max_est >= b.IV + 20.0:
-		for sz_q in 2:
-			for sx_q in 2:
-				if rng.randf() >= 0.055:
-					continue
-				var rx_ruin: float = x_start + (float(sx_q) + rng.randf()) * half_w
-				var rz_ruin: float = z_start + (float(sz_q) + rng.randf()) * half_d
-				var ry_ruin: float = vg.find_surface_y_at(rx_ruin, rz_ruin)
-				if ry_ruin < b.IV + 20.0 or vg.eval_normal(rx_ruin, ry_ruin, rz_ruin).y < 0.45:
-					continue
-				var visible_h: float = 10.5 + rng.randf() * 8.0
-				var w_scale: float = 2.6 + rng.randf() * 1.5
-				var embed_depth: float = 6.5
-				var total_h: float = visible_h + embed_depth
-				var r_rot := Vector3((rng.randf() - 0.5) * 0.08, rng.randf() * TAU, (rng.randf() - 0.5) * 0.08)
-				ruin_xforms.append(Transform3D(Basis.from_euler(r_rot).scaled(Vector3(w_scale, total_h, w_scale)), Vector3(rx_ruin, ry_ruin - embed_depth, rz_ruin)))
-				obstacles.append(ObstacleData.new(rx_ruin, ry_ruin, rz_ruin, w_scale * 0.58, ry_ruin + visible_h * 0.9))
+	# Stage II-IV boulders, expedition flags, and dark monolith pillars intentionally omitted (v0.63 cleanup)
 
 	# Stage II+ Climbing Anchor Fissures (3D SDF-projected decals on steep rock!)
 	if y_max_est >= b.II - 12.0:
@@ -1181,18 +1314,37 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 							fissure_norms.append(a_norm)
 							fissure_uvs.append(patch_uvs[tri_i])
 
+	# Pre-pack MultiMesh transform buffers on the worker thread so main-thread commits do 1 bulk upload instead of 400+ GDScript calls
+	var tree_bufs: Array[PackedFloat32Array] = []
+	var tree_counts: Array[int] = []
+	for tv in tree_xforms:
+		tree_counts.append(tv.size())
+		tree_bufs.append(pack_xforms_buffer(tv))
+	var boulder_bufs: Array[PackedFloat32Array] = []
+	var boulder_counts: Array[int] = []
+	for bv in boulder_xforms:
+		boulder_counts.append(bv.size())
+		boulder_bufs.append(pack_xforms_buffer(bv))
+
 	return {
 		"obstacles": obstacles,
 		"shelters": shelters,
 		"anchors": anchors,
-		"tree_xforms": tree_xforms,
-		"snag_xforms": snag_xforms,
-		"grass_xforms": grass_xforms,
-		"log_xforms": log_xforms,
-		"boulder_xforms": boulder_xforms,
-		"flag_pole_xforms": flag_pole_xforms,
-		"flag_cloth_xforms": flag_cloth_xforms,
-		"ruin_xforms": ruin_xforms,
+		"tree_counts": tree_counts,
+		"tree_bufs": tree_bufs,
+		"snag_count": snag_xforms.size(),
+		"snag_buf": pack_xforms_buffer(snag_xforms),
+		"grass_count": grass_xforms.size(),
+		"grass_buf": pack_xforms_buffer(grass_xforms),
+		"log_count": log_xforms.size(),
+		"log_buf": pack_xforms_buffer(log_xforms),
+		"boulder_counts": boulder_counts,
+		"boulder_bufs": boulder_bufs,
+		"flag_pole_count": flag_pole_xforms.size(),
+		"flag_pole_buf": pack_xforms_buffer(flag_pole_xforms),
+		"flag_cloth_buf": pack_xforms_buffer(flag_cloth_xforms),
+		"ruin_count": ruin_xforms.size(),
+		"ruin_buf": pack_xforms_buffer(ruin_xforms),
 		"fissure_verts": fissure_verts,
 		"fissure_norms": fissure_norms,
 		"fissure_uvs": fissure_uvs,

@@ -19,6 +19,7 @@ uniform float u_horizon_fade_start = 0.56;
 uniform float u_approach_fog = 0.0;
 uniform float u_fog_wall_near = 850.0;
 uniform float u_fog_wall_far = 850.0;
+uniform float u_fog_enabled = 1.0;
 uniform vec3 u_sky_top_color : source_color = vec3(0.345, 0.576, 0.820);
 uniform float u_sky_curve = 0.16;
 uniform float u_mist_band_y = 256.0;
@@ -76,13 +77,16 @@ void fragment() {
 
 	float approach_w = clamp(u_approach_fog, 0.0, 1.0);
 	float fog_start_frac = mix(u_horizon_fade_start, 0.46, clamp(approach_w * 1.10, 0.0, 0.80));
-	float fog_start_dist = u_render_distance * fog_start_frac + (mist_tex - 0.5) * 44.0 * approach_w;
-	float fog_end_dist = u_render_distance * 0.94;
+	float default_start = u_render_distance * fog_start_frac;
+	float default_end = u_render_distance * 0.94;
+	float wall_blend = clamp(approach_w * 1.15, 0.0, 0.85);
+	float fog_start_dist = mix(default_start, min(default_start, u_fog_wall_near), wall_blend) + (mist_tex - 0.5) * 44.0 * approach_w;
+	float fog_end_dist = mix(default_end, min(default_end, u_fog_wall_far), wall_blend);
 	fog_start_dist = min(fog_start_dist, fog_end_dist - 12.0);
 	float ramp_raw = smoothstep(fog_start_dist, fog_end_dist, cam_dist + side_boost * 85.0);
-	float horizon_fog = pow(ramp_raw, 1.35) * smoothstep(0.0, 0.00025, u_fog_density);
+	float horizon_fog = pow(ramp_raw, 1.35) * clamp(u_fog_enabled, 0.0, 1.0);
 
-	float below_cloud_veil = u_above_cloud_fog * smoothstep(u_cloud_top - 4.0, u_cloud_top - 65.0, v_raw_world_pos.y);
+	float below_cloud_veil = u_above_cloud_fog * (1.0 - smoothstep(u_cloud_top - 65.0, u_cloud_top - 4.0, v_raw_world_pos.y));
 
 	float final_fog = clamp(max(max(base_fog, horizon_fog), below_cloud_veil), 0.0, 1.0);
 

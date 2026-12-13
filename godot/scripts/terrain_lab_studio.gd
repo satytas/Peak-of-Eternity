@@ -4,29 +4,41 @@ extends PanelContainer
 signal apply_requested(next_settings: AscentSettings)
 signal studio_closed(applied_settings: AscentSettings, was_modified: bool)
 
+const SurfaceNetsMesherScript = preload("res://scripts/surface_nets_mesher.gd")
+const LIVE_VOXEL_SCALE: float = 2.25 # Exact 1:1 match with MountainWorld.VOXEL_SCALE
+const TILE_CELLS: int = 16 # Exact 1:1 match with AscentSurfaceNetsTerrain.CHUNK_CELLS (36m tiles)
+const TILE_WORLD: float = float(TILE_CELLS) * LIVE_VOXEL_SCALE
+const MIN_SLICE_M: float = 72.0
+const MAX_SLICE_M: float = 576.0
+const MIN_LAB_WORKERS: int = 4
+const MAX_LAB_WORKERS: int = 12
+
 var _draft: AscentSettings
 var _initial_snapshot: String = ""
-var _stage_idx: int = 1
-var _slice_mult: int = 2
+var _stage_idx: int = 1 # 0..3 = Stages I..IV, 4 = Multi-Stage Panorama
+var _slice_size_m: float = 180.0
 var _heatmap_on: bool = false
 var _spot_offset_x: float = 0.0
 
 var _viewport_ctrl: SubViewportContainer
 var _sub_vp: SubViewport
 var _cam: Camera3D
-var _mesh_inst: MeshInstance3D
+var _chunks_root: Node3D
 var _preview_mat: ShaderMaterial
 
 var _orbit_yaw: float = 0.42
 var _orbit_pitch: float = 0.84
-var _orbit_dist: float = 185.0
+var _orbit_dist: float = 215.0
 var _pivot_base: Vector3 = Vector3.ZERO
 var _pan_offset: Vector3 = Vector3.ZERO
 var _dragging_orbit: bool = false
 var _dragging_pan: bool = false
 
 var _stage_btns: Array[Button] = []
-var _slice_lbl: Label
+var _preset_btns: Dictionary = {} # String -> Button
+var _active_preset: String = ""
+var _slice_slider: HSlider
+var _slice_val_lbl: Label
 var _heat_btn: Button
 var _status_lbl: Label
 var _apply_btn: Button
@@ -34,9 +46,24 @@ var _copy_btn: Button
 var _rebuild_timer: Timer
 var _slider_bindings: Array[Dictionary] = []
 
+# Async pure-LOD0 tile streaming state (zero LOD downsampling at any slice size!)
+var _lab_mutex := Mutex.new()
+var _lab_gen_id: int = 0
+var _lab_graph: VoxelGeneratorGraph
+var _lab_queue: Array[Vector3i] = []
+var _lab_completed: Array[Dictionary] = []
+var _lab_in_flight: int = 0
+var _lab_task_ids: Array[int] = []
+var _lab_total_tiles: int = 0
+var _lab_done_tiles: int = 0
+var _lab_mesh_tiles: int = 0
+var _lab_start_us: int = 0
+var _lab_header_txt: String = ""
+
 
 func _init() -> void:
 	visible = false
+	set_process(false)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_draft = AscentSettings.new()
@@ -52,10 +79,12 @@ func setup(ui_theme: Theme, initial: AscentSettings) -> void:
 func open_studio(current: AscentSettings, initial_stage_idx: int = 1) -> void:
 	_draft = current.clone()
 	_initial_snapshot = _draft.to_json_string()
-	_stage_idx = clampi(initial_stage_idx, 0, 3)
+	_stage_idx = clampi(initial_stage_idx, 0, 4)
 	_pan_offset = Vector3.ZERO
 	_sync_controls()
+	_update_toolbar_state()
 	visible = true
+	set_process(true)
 	if is_instance_valid(_sub_vp):
 		_sub_vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	rebuild_preview()
@@ -64,6 +93,8 @@ func open_studio(current: AscentSettings, initial_stage_idx: int = 1) -> void:
 func close_studio(apply_changes: bool = true) -> void:
 	if not visible:
 		return
+	_cancel_lab_build()
+	set_process(false)
 	visible = false
 	if is_instance_valid(_sub_vp):
 		_sub_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -71,6 +102,17 @@ func close_studio(apply_changes: bool = true) -> void:
 	if apply_changes and changed:
 		apply_requested.emit(_draft.clone())
 	studio_closed.emit(_draft.clone(), apply_changes and changed)
+
+
+func _exit_tree() -> void:
+	_lab_mutex.lock()
+	_lab_gen_id += 1
+	var tids: Array[int] = _lab_task_ids.duplicate()
+	_lab_task_ids.clear()
+	_lab_mutex.unlock()
+	for tid in tids:
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
 
 
 func _build_ui() -> void:
@@ -91,7 +133,7 @@ func _build_ui() -> void:
 	var hsplit := HSplitContainer.new()
 	hsplit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hsplit.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	hsplit.split_offset = 620
+	hsplit.split_offset = 680
 	add_child(hsplit)
 
 	# --- LEFT: Isolated 3D Orbital Diorama Viewport (NO trees, fog, clouds, or props!) ---
@@ -99,7 +141,7 @@ func _build_ui() -> void:
 	left_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	left_vb.custom_minimum_size = Vector2(540, 0)
-	left_vb.add_theme_constant_override("separation", 8)
+	left_vb.add_theme_constant_override("separation", 6)
 	hsplit.add_child(left_vb)
 
 	var toolbar := HBoxContainer.new()
@@ -113,7 +155,7 @@ func _build_ui() -> void:
 	toolbar.add_child(title_lbl)
 
 	_stage_btns.clear()
-	var stage_names: Array[String] = ["Stage I", "Stage II", "Stage III", "Stage IV"]
+	var stage_names: Array[String] = ["S1", "S2", "S3", "S4", "All"]
 	for idx in stage_names.size():
 		var sb := Button.new()
 		sb.text = stage_names[idx]
@@ -122,6 +164,11 @@ func _build_ui() -> void:
 		sb.pressed.connect(func() -> void:
 			_stage_idx = captured_idx
 			_pan_offset = Vector3.ZERO
+			if _stage_idx == 4 and _slice_size_m < 360.0:
+				_slice_size_m = 432.0
+				_orbit_dist = _recommended_orbit_dist(_slice_size_m)
+				if is_instance_valid(_slice_slider):
+					_slice_slider.set_value_no_signal(_slice_size_m)
 			_update_toolbar_state()
 			rebuild_preview()
 		)
@@ -131,32 +178,6 @@ func _build_ui() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	toolbar.add_child(spacer)
-
-	var slice_hdr := Label.new()
-	slice_hdr.text = "Size:"
-	slice_hdr.add_theme_font_size_override("font_size", 11)
-	toolbar.add_child(slice_hdr)
-
-	var slice_sl := HSlider.new()
-	slice_sl.min_value = 1.0
-	slice_sl.max_value = 10.0
-	slice_sl.step = 1.0
-	slice_sl.value = float(_slice_mult)
-	slice_sl.custom_minimum_size = Vector2(90, 0)
-	toolbar.add_child(slice_sl)
-
-	_slice_lbl = Label.new()
-	_slice_lbl.text = "%dx" % _slice_mult
-	_slice_lbl.add_theme_font_size_override("font_size", 11)
-	_slice_lbl.add_theme_color_override("font_color", Color.html("#d4aa6a"))
-	toolbar.add_child(_slice_lbl)
-
-	slice_sl.value_changed.connect(func(v: float) -> void:
-		_slice_mult = int(roundf(v))
-		_slice_lbl.text = "%dx" % _slice_mult
-		_orbit_dist = clampf(165.0 * float(_slice_mult), 165.0, 1400.0)
-		_schedule_rebuild()
-	)
 
 	_heat_btn = Button.new()
 	_heat_btn.text = "Slope Map: OFF"
@@ -173,7 +194,7 @@ func _build_ui() -> void:
 	spot_btn.text = "Shift Spot"
 	spot_btn.add_theme_font_size_override("font_size", 11)
 	spot_btn.pressed.connect(func() -> void:
-		_spot_offset_x = fmod(_spot_offset_x + 180.0, 900.0)
+		_spot_offset_x = fmod(_spot_offset_x + maxf(180.0, _slice_size_m * 0.45), 3200.0)
 		_pan_offset = Vector3.ZERO
 		rebuild_preview()
 	)
@@ -185,11 +206,44 @@ func _build_ui() -> void:
 	cam_btn.pressed.connect(func() -> void:
 		_orbit_yaw = 0.42
 		_orbit_pitch = 0.84
-		_orbit_dist = clampf(165.0 * float(_slice_mult), 165.0, 1400.0)
+		_orbit_dist = _recommended_orbit_dist(_slice_size_m)
 		_pan_offset = Vector3.ZERO
 		_update_camera_transform()
 	)
 	toolbar.add_child(cam_btn)
+
+	# Continuous Slice Size Bar (80m detail up to 1600m — 10x scale macro mountain overview!)
+	var slice_row := HBoxContainer.new()
+	slice_row.add_theme_constant_override("separation", 8)
+	left_vb.add_child(slice_row)
+
+	var slice_lbl := Label.new()
+	slice_lbl.text = "Slice Size"
+	slice_lbl.add_theme_font_size_override("font_size", 11)
+	slice_lbl.add_theme_color_override("font_color", Color.html("#cfc3ab"))
+	slice_row.add_child(slice_lbl)
+
+	_slice_slider = HSlider.new()
+	_slice_slider.min_value = MIN_SLICE_M
+	_slice_slider.max_value = MAX_SLICE_M
+	_slice_slider.step = 36.0
+	_slice_slider.value = _slice_size_m
+	_slice_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slice_slider.value_changed.connect(func(v: float) -> void:
+		var prev_dist_ratio: float = clampf(_orbit_dist / maxf(1.0, _recommended_orbit_dist(_slice_size_m)), 0.35, 2.4)
+		_slice_size_m = clampf(v, MIN_SLICE_M, MAX_SLICE_M)
+		_orbit_dist = clampf(_recommended_orbit_dist(_slice_size_m) * prev_dist_ratio, 45.0, maxf(650.0, _slice_size_m * 3.4))
+		_update_toolbar_state()
+		_schedule_rebuild()
+	)
+	slice_row.add_child(_slice_slider)
+
+	_slice_val_lbl = Label.new()
+	_slice_val_lbl.custom_minimum_size = Vector2(144, 0)
+	_slice_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_slice_val_lbl.add_theme_font_size_override("font_size", 11)
+	_slice_val_lbl.add_theme_color_override("font_color", Color.html("#e3a84f"))
+	slice_row.add_child(_slice_val_lbl)
 
 	var vp_frame := PanelContainer.new()
 	vp_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -236,6 +290,7 @@ func _build_ui() -> void:
 	sun.light_color = Color.html("#ffe5c2")
 	sun.light_energy = 1.42
 	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 2400.0
 	sun.rotation_degrees = Vector3(-28.0, 48.0, 0.0)
 	_sub_vp.add_child(sun)
 
@@ -248,8 +303,8 @@ func _build_ui() -> void:
 
 	_cam = Camera3D.new()
 	_cam.fov = 58.0
-	_cam.near = 0.5
-	_cam.far = 6000.0
+	_cam.near = 0.8
+	_cam.far = 12000.0
 	_sub_vp.add_child(_cam)
 	_cam.current = true
 
@@ -262,10 +317,9 @@ func _build_ui() -> void:
 	_preview_mat.set_shader_parameter("u_preview_no_fog", 1.0)
 	_preview_mat.set_shader_parameter("u_slope_heatmap", 0.0)
 
-	_mesh_inst = MeshInstance3D.new()
-	_mesh_inst.name = "PreviewTerrainSlice"
-	_mesh_inst.material_override = _preview_mat
-	_sub_vp.add_child(_mesh_inst)
+	_chunks_root = Node3D.new()
+	_chunks_root.name = "PreviewLOD0Chunks"
+	_sub_vp.add_child(_chunks_root)
 
 	_status_lbl = Label.new()
 	_status_lbl.text = "Drag: Orbit  ·  Wheel: Zoom  ·  Middle-Drag: Pan"
@@ -273,9 +327,9 @@ func _build_ui() -> void:
 	_status_lbl.add_theme_color_override("font_color", Color.html("#cfc3ab"))
 	left_vb.add_child(_status_lbl)
 
-	# --- RIGHT: Categorized Terrain Lab Parameters ---
+	# --- RIGHT: Streamlined High-Impact Terrain Controls ---
 	var right_panel := PanelContainer.new()
-	right_panel.custom_minimum_size = Vector2(390, 0)
+	right_panel.custom_minimum_size = Vector2(360, 0)
 	var right_sb := StyleBoxFlat.new()
 	right_sb.bg_color = Color.html("#15181e")
 	right_sb.border_color = Color.html("#5c4e3a")
@@ -288,13 +342,13 @@ func _build_ui() -> void:
 	hsplit.add_child(right_panel)
 
 	var right_vb := VBoxContainer.new()
-	right_vb.add_theme_constant_override("separation", 8)
+	right_vb.add_theme_constant_override("separation", 7)
 	right_panel.add_child(right_vb)
 
 	var hdr := HBoxContainer.new()
 	right_vb.add_child(hdr)
 	var hdr_lbl := Label.new()
-	hdr_lbl.text = "Generation Controls"
+	hdr_lbl.text = "Terrain Lab"
 	hdr_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_lbl.add_theme_font_size_override("font_size", 14)
 	hdr_lbl.add_theme_color_override("font_color", Color.html("#d4aa6a"))
@@ -306,34 +360,77 @@ func _build_ui() -> void:
 	close_btn.pressed.connect(func() -> void: close_studio(true))
 	hdr.add_child(close_btn)
 
-	# Quick Presets Row
-	var preset_row := HBoxContainer.new()
-	preset_row.add_theme_constant_override("separation", 4)
-	right_vb.add_child(preset_row)
-	_add_preset_btn(preset_row, "Classic", func() -> void:
+	# 6 Bold, Unmistakably Distinct Terrain Archetype Presets (2 compact rows)
+	_preset_btns.clear()
+	var preset_row1 := HBoxContainer.new()
+	preset_row1.add_theme_constant_override("separation", 5)
+	right_vb.add_child(preset_row1)
+	_add_preset_btn(preset_row1, "Classic", func() -> void:
 		_draft.reset_terrain_defaults()
 	)
-	_add_preset_btn(preset_row, "Astroneer", func() -> void:
+	_add_preset_btn(preset_row1, "Alpine Spires", func() -> void:
 		_draft.reset_terrain_defaults()
+		_draft.overall_steepness = 1.50
+		_draft.hill_height = 1.55
+		_draft.ridge_sharpness = 2.40
+		_draft.bastion_height = 2.15
+		_draft.cliff_relief = 1.90
+		_draft.cliff_coverage = 1.55
+		_draft.biome_balance = 0.75
+		_draft.warp_strength = 1.35
+		_draft.terrace_strength = 0.10
+		_draft.poly_faceting = 0.92
+	)
+	_add_preset_btn(preset_row1, "Terraced Mesas", func() -> void:
+		_draft.reset_terrain_defaults()
+		_draft.terrace_strength = 2.00
+		_draft.bastion_height = 1.95
+		_draft.cliff_coverage = 1.55
+		_draft.cliff_relief = 1.65
+		_draft.hill_scale = 1.35
+		_draft.warp_strength = 0.20
+		_draft.ridge_sharpness = 0.15
 		_draft.poly_faceting = 0.98
-		_draft.cliff_coverage = 1.25
-		_draft.cliff_relief = 1.25
-		_draft.terrace_strength = 0.72
-		_draft.stage_contrast = 1.35
 	)
-	_add_preset_btn(preset_row, "Canyons", func() -> void:
+
+	var preset_row2 := HBoxContainer.new()
+	preset_row2.add_theme_constant_override("separation", 5)
+	right_vb.add_child(preset_row2)
+	_add_preset_btn(preset_row2, "Deep Canyons", func() -> void:
 		_draft.reset_terrain_defaults()
-		_draft.canyon_strength = 1.35
-		_draft.canyon_width = 1.15
-		_draft.canyon_winding = 1.15
-		_draft.cliff_coverage = 1.15
+		_draft.canyon_strength = 2.35
+		_draft.canyon_width = 1.40
+		_draft.canyon_winding = 1.55
+		_draft.warp_strength = 1.65
+		_draft.cliff_coverage = 1.45
+		_draft.bastion_height = 1.55
+		_draft.cave_frequency = 1.85
 	)
-	_add_preset_btn(preset_row, "Gentle Rover", func() -> void:
+	_add_preset_btn(preset_row2, "Rolling Plains", func() -> void:
 		_draft.reset_terrain_defaults()
-		_draft.overall_steepness = 0.80
-		_draft.cliff_coverage = 0.65
-		_draft.pass_width = 1.45
-		_draft.pass_flatness = 1.25
+		_draft.overall_steepness = 0.55
+		_draft.hill_height = 0.60
+		_draft.cliff_coverage = 0.10
+		_draft.cliff_relief = 0.25
+		_draft.bastion_height = 0.15
+		_draft.ridge_sharpness = 0.15
+		_draft.biome_balance = -0.95
+		_draft.pass_width = 2.20
+		_draft.pass_flatness = 1.65
+		_draft.terrace_strength = 0.00
+	)
+	_add_preset_btn(preset_row2, "Jagged Chaos", func() -> void:
+		_draft.reset_terrain_defaults()
+		_draft.overall_steepness = 1.40
+		_draft.hill_scale = 0.50
+		_draft.hill_height = 2.05
+		_draft.warp_strength = 2.35
+		_draft.cliff_coverage = 1.85
+		_draft.cliff_relief = 2.00
+		_draft.bastion_height = 2.10
+		_draft.ridge_sharpness = 2.20
+		_draft.cave_frequency = 1.60
+		_draft.poly_faceting = 1.00
 	)
 
 	var scroll := ScrollContainer.new()
@@ -343,13 +440,14 @@ func _build_ui() -> void:
 
 	var controls_vb := VBoxContainer.new()
 	controls_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	controls_vb.add_theme_constant_override("separation", 10)
+	controls_vb.add_theme_constant_override("separation", 8)
 	scroll.add_child(controls_vb)
 
-	_add_section_hdr(controls_vb, "SHAPE, POLY STYLE & SEED")
-	_add_slider(controls_vb, "Overall Steepness", "overall_steepness", 0.50, 1.75, 0.05, "x")
-	_add_slider(controls_vb, "Poly Faceting (Astroneer)", "poly_faceting", 0.00, 1.00, 0.05, "")
-	_add_slider(controls_vb, "Stage Identity Contrast", "stage_contrast", 0.40, 2.00, 0.05, "x")
+	_add_section_hdr(controls_vb, "SHAPE & SCALE")
+	_add_slider(controls_vb, "Overall Steepness", "overall_steepness", 0.35, 2.20, 0.05, "x")
+	_add_slider(controls_vb, "Hill Height", "hill_height", 0.10, 2.50, 0.05, "x")
+	_add_slider(controls_vb, "Feature Scale", "hill_scale", 0.30, 2.50, 0.05, "x")
+	_add_slider(controls_vb, "Poly Faceting", "poly_faceting", 0.00, 1.00, 0.05, "")
 
 	var seed_row := HBoxContainer.new()
 	seed_row.add_theme_constant_override("separation", 6)
@@ -357,35 +455,31 @@ func _build_ui() -> void:
 	var seed_vb := VBoxContainer.new()
 	seed_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	seed_row.add_child(seed_vb)
-	_add_slider(seed_vb, "Noise Seed", "terrain_seed", 1.0, 999.0, 1.0, "")
+	_add_slider(seed_vb, "Noise Seed", "terrain_seed", 1.0, 9999.0, 1.0, "")
 	var rnd_seed_btn := Button.new()
 	rnd_seed_btn.text = "Random"
 	rnd_seed_btn.add_theme_font_size_override("font_size", 11)
 	rnd_seed_btn.pressed.connect(func() -> void:
-		_draft.terrain_seed = randi_range(1, 999)
+		_draft.terrain_seed = randi_range(1, 9999)
+		_active_preset = ""
+		_update_preset_highlight()
 		_sync_controls()
 		_schedule_rebuild()
 	)
 	seed_row.add_child(rnd_seed_btn)
 
-	_add_section_hdr(controls_vb, "HILLS, RIDGES & NOISE")
-	_add_slider(controls_vb, "Hill Height", "hill_height", 0.20, 2.20, 0.05, "x")
-	_add_slider(controls_vb, "Hill Wavelength (Scale)", "hill_scale", 0.45, 2.20, 0.05, "x")
-	_add_slider(controls_vb, "Ridge & Arete Sharpness", "ridge_sharpness", 0.00, 2.20, 0.05, "x")
-	_add_slider(controls_vb, "Terrace / Ledge Steps", "terrace_strength", 0.00, 1.50, 0.05, "x")
-	_add_slider(controls_vb, "Surface Rock Roughness", "surface_roughness", 0.00, 2.00, 0.05, "x")
+	_add_section_hdr(controls_vb, "CLIFFS & PASSES")
+	_add_slider(controls_vb, "Biome Balance (-Open / +Cliff)", "biome_balance", -1.00, 1.00, 0.05, "")
+	_add_slider(controls_vb, "Cliff Coverage", "cliff_coverage", 0.00, 2.20, 0.05, "x")
+	_add_slider(controls_vb, "Cliff & Bastion Height", "bastion_height", 0.00, 2.50, 0.05, "x")
+	_add_slider(controls_vb, "Ridge Sharpness", "ridge_sharpness", 0.00, 2.50, 0.05, "x")
+	_add_slider(controls_vb, "Walkable Path Width", "pass_width", 0.30, 2.50, 0.05, "x")
 
-	_add_section_hdr(controls_vb, "WALKABLE PATHS vs CLIFF PATCHES")
-	_add_slider(controls_vb, "Steep Cliff Patch Coverage", "cliff_coverage", 0.00, 2.00, 0.05, "x")
-	_add_slider(controls_vb, "Cliff Patch Prominence", "cliff_relief", 0.20, 2.20, 0.05, "x")
-	_add_slider(controls_vb, "Walkable Path Width", "pass_width", 0.30, 2.40, 0.05, "x")
-	_add_slider(controls_vb, "Walkable Path Flatness", "pass_flatness", 0.00, 1.50, 0.05, "x")
-
-	_add_section_hdr(controls_vb, "CANYONS & STAGE III-IV CAVES")
-	_add_slider(controls_vb, "Canyon Depth (0 = OFF)", "canyon_strength", 0.00, 2.00, 0.05, "x")
-	_add_slider(controls_vb, "Canyon Width", "canyon_width", 0.40, 2.20, 0.05, "x")
-	_add_slider(controls_vb, "Canyon Winding", "canyon_winding", 0.40, 2.20, 0.05, "x")
-	_add_slider(controls_vb, "Cave Frequency", "cave_frequency", 0.00, 2.00, 0.05, "x")
+	_add_section_hdr(controls_vb, "CARVING & LEDGES")
+	_add_slider(controls_vb, "Terrace Ledges", "terrace_strength", 0.00, 2.00, 0.05, "x")
+	_add_slider(controls_vb, "Domain Warp", "warp_strength", 0.00, 2.50, 0.05, "x")
+	_add_slider(controls_vb, "Canyon Depth (0 = OFF)", "canyon_strength", 0.00, 2.50, 0.05, "x")
+	_add_slider(controls_vb, "Cave Frequency", "cave_frequency", 0.00, 2.50, 0.05, "x")
 
 	# Bottom Actions
 	var act_row := HBoxContainer.new()
@@ -406,6 +500,8 @@ func _build_ui() -> void:
 	reset_btn.text = "Reset"
 	reset_btn.pressed.connect(func() -> void:
 		_draft.reset_terrain_defaults()
+		_active_preset = "Classic"
+		_update_preset_highlight()
 		_sync_controls()
 		_schedule_rebuild()
 	)
@@ -423,6 +519,10 @@ func _build_ui() -> void:
 	_sync_controls()
 
 
+func _recommended_orbit_dist(slice_m: float) -> float:
+	return clampf(slice_m * 1.18, 95.0, 1400.0)
+
+
 func _add_section_hdr(parent: VBoxContainer, txt: String) -> void:
 	var sep := HSeparator.new()
 	parent.add_child(sep)
@@ -433,6 +533,13 @@ func _add_section_hdr(parent: VBoxContainer, txt: String) -> void:
 	parent.add_child(lbl)
 
 
+func _update_preset_highlight() -> void:
+	for pname in _preset_btns.keys():
+		var btn: Button = _preset_btns[pname]
+		if is_instance_valid(btn):
+			btn.modulate = Color.html("#ffd27d") if pname == _active_preset else Color.WHITE
+
+
 func _add_preset_btn(row: HBoxContainer, label_text: String, cb: Callable) -> void:
 	var b := Button.new()
 	b.text = label_text
@@ -440,10 +547,13 @@ func _add_preset_btn(row: HBoxContainer, label_text: String, cb: Callable) -> vo
 	b.add_theme_font_size_override("font_size", 11)
 	b.pressed.connect(func() -> void:
 		cb.call()
+		_active_preset = label_text
+		_update_preset_highlight()
 		_sync_controls()
 		rebuild_preview()
 	)
 	row.add_child(b)
+	_preset_btns[label_text] = b
 
 
 func _add_slider(parent: VBoxContainer, label_text: String, prop_name: String, min_v: float, max_v: float, step_v: float, suffix: String) -> void:
@@ -474,6 +584,8 @@ func _add_slider(parent: VBoxContainer, label_text: String, prop_name: String, m
 		else:
 			_draft.set(prop_name, v)
 		val_lbl.text = ("%.0f%s" if is_equal_approx(step_v, roundf(step_v)) else "%.2f%s") % [v, suffix]
+		_active_preset = ""
+		_update_preset_highlight()
 		if prop_name == "poly_faceting":
 			RenderingServer.global_shader_parameter_set("g_poly_faceting", v)
 		else:
@@ -506,8 +618,8 @@ func _update_toolbar_state() -> void:
 	for i in _stage_btns.size():
 		var active: bool = (i == _stage_idx)
 		_stage_btns[i].modulate = Color.html("#ffd27d") if active else Color.WHITE
-	if is_instance_valid(_slice_lbl):
-		_slice_lbl.text = "%dx" % _slice_mult
+	if is_instance_valid(_slice_val_lbl):
+		_slice_val_lbl.text = "%dm (LOD0 · 2.25m)" % int(roundf(_slice_size_m))
 	if is_instance_valid(_heat_btn):
 		_heat_btn.text = "Slope Map: ON" if _heatmap_on else "Slope Map: OFF"
 		_heat_btn.modulate = Color.html("#8be896") if _heatmap_on else Color.WHITE
@@ -519,6 +631,8 @@ func _schedule_rebuild() -> void:
 
 
 func _on_viewport_gui_input(event: InputEvent) -> void:
+	var max_zoom: float = maxf(650.0, _slice_size_m * 3.4)
+	var pan_lim: float = maxf(140.0, _slice_size_m * 0.65)
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -526,25 +640,25 @@ func _on_viewport_gui_input(event: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
 			_dragging_pan = mb.pressed
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_orbit_dist = maxf(45.0, _orbit_dist * 0.88)
+			_orbit_dist = maxf(38.0, _orbit_dist * 0.87)
 			_update_camera_transform()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_orbit_dist = minf(2400.0, _orbit_dist * 1.14)
+			_orbit_dist = minf(max_zoom, _orbit_dist * 1.15)
 			_update_camera_transform()
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _dragging_orbit:
 			_orbit_yaw -= mm.relative.x * 0.0075
-			_orbit_pitch = clampf(_orbit_pitch + mm.relative.y * 0.0075, 0.14, 1.52)
+			_orbit_pitch = clampf(_orbit_pitch + mm.relative.y * 0.0075, 0.12, 1.52)
 			_update_camera_transform()
 		elif _dragging_pan:
 			var right := Vector3(cos(_orbit_yaw), 0.0, -sin(_orbit_yaw))
 			var fwd := Vector3(-sin(_orbit_yaw), 0.0, -cos(_orbit_yaw))
-			var pan_scale: float = _orbit_dist * 0.0022
+			var pan_scale: float = _orbit_dist * 0.0024
 			_pan_offset -= right * mm.relative.x * pan_scale
 			_pan_offset += fwd * mm.relative.y * pan_scale
-			_pan_offset.x = clampf(_pan_offset.x, -110.0, 110.0)
-			_pan_offset.z = clampf(_pan_offset.z, -110.0, 110.0)
+			_pan_offset.x = clampf(_pan_offset.x, -pan_lim, pan_lim)
+			_pan_offset.z = clampf(_pan_offset.z, -pan_lim, pan_lim)
 			_update_camera_transform()
 
 
@@ -558,8 +672,159 @@ func _update_camera_transform() -> void:
 	_cam.look_at_from_position(eye, target, Vector3.UP)
 
 
+func _cancel_lab_build() -> void:
+	_lab_mutex.lock()
+	_lab_gen_id += 1
+	_lab_completed.clear()
+	_lab_in_flight = 0
+	_lab_mutex.unlock()
+	_lab_queue.clear()
+	_lab_total_tiles = 0
+	_lab_done_tiles = 0
+	_lab_mesh_tiles = 0
+
+
+func _clear_preview_chunks() -> void:
+	if not is_instance_valid(_chunks_root):
+		return
+	for ch in _chunks_root.get_children():
+		ch.queue_free()
+
+
+func _prune_lab_tasks() -> void:
+	var kept: Array[int] = []
+	for tid in _lab_task_ids:
+		if tid >= 0 and not WorkerThreadPool.is_task_completed(tid):
+			kept.append(tid)
+		elif tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+	_lab_task_ids = kept
+
+
+func _worker_build_lab_tile(tile: Vector3i, gen_id: int, graph: VoxelGeneratorGraph) -> void:
+	if graph == null:
+		return
+	var origin_v := Vector3i(tile.x * TILE_CELLS, tile.y * TILE_CELLS, tile.z * TILE_CELLS)
+	var mesh_data: Dictionary = SurfaceNetsMesherScript.build_chunk_arrays(
+		graph,
+		origin_v,
+		TILE_CELLS,
+		0, # ALWAYS pure LOD 0 (2.25m live voxels) — zero LOD downsampling!
+		LIVE_VOXEL_SCALE,
+		false,
+		0
+	)
+	_lab_mutex.lock()
+	if gen_id == _lab_gen_id:
+		_lab_in_flight = maxi(0, _lab_in_flight - 1)
+		_lab_completed.append({
+			"origin_v": origin_v,
+			"data": mesh_data,
+		})
+	_lab_mutex.unlock()
+
+
+func _get_lab_worker_limit() -> int:
+	return clampi(OS.get_processor_count() - 1, MIN_LAB_WORKERS, MAX_LAB_WORKERS)
+
+
+func _dispatch_lab_workers() -> void:
+	if _lab_graph == null or _lab_queue.is_empty():
+		return
+	_prune_lab_tasks()
+	_lab_mutex.lock()
+	var slots: int = _get_lab_worker_limit() - _lab_in_flight
+	var cur_gen: int = _lab_gen_id
+	_lab_mutex.unlock()
+	var graph_ref: VoxelGeneratorGraph = _lab_graph
+	while slots > 0 and not _lab_queue.is_empty():
+		var tile: Vector3i = _lab_queue.pop_front()
+		_lab_mutex.lock()
+		_lab_in_flight += 1
+		_lab_mutex.unlock()
+		var tid: int = WorkerThreadPool.add_task(
+			_worker_build_lab_tile.bind(tile, cur_gen, graph_ref),
+			false,
+			"TerrainLabLOD0Tile"
+		)
+		_lab_task_ids.append(tid)
+		slots -= 1
+
+
+func _process(_delta: float) -> void:
+	if not visible:
+		return
+	var commit_start: int = Time.get_ticks_usec()
+	var did_any: bool = false
+	for _i in range(20):
+		_lab_mutex.lock()
+		if _lab_completed.is_empty():
+			_lab_mutex.unlock()
+			break
+		var item: Dictionary = _lab_completed.pop_front()
+		_lab_mutex.unlock()
+
+		_lab_done_tiles += 1
+		did_any = true
+		var data: Dictionary = item["data"]
+		if not data.is_empty() and is_instance_valid(_chunks_root):
+			var mesh: ArrayMesh = SurfaceNetsMesherScript.arrays_to_mesh(data)
+			if mesh != null:
+				var mi := MeshInstance3D.new()
+				mi.mesh = mesh
+				mi.material_override = _preview_mat
+				mi.position = Vector3(item["origin_v"] as Vector3i) * LIVE_VOXEL_SCALE
+				_chunks_root.add_child(mi)
+				_lab_mesh_tiles += 1
+		if (Time.get_ticks_usec() - commit_start) >= 8000:
+			break
+
+	_dispatch_lab_workers()
+
+	if did_any and is_instance_valid(_status_lbl):
+		var dt_ms: float = float(Time.get_ticks_usec() - _lab_start_us) / 1000.0
+		if _lab_done_tiles < _lab_total_tiles:
+			_status_lbl.text = "%s · Pure LOD0 (2.25m) · Streaming %d/%d tiles..." % [
+				_lab_header_txt, _lab_done_tiles, _lab_total_tiles
+			]
+		else:
+			_status_lbl.text = "%s · Pure LOD0 (2.25m) · %d tiles in %.0fms · Drag: Orbit · Wheel: Zoom · Middle: Pan" % [
+				_lab_header_txt, _lab_mesh_tiles, dt_ms
+			]
+
+
+func _lab_tile_may_cross_surface(vg: AscentVoxelGen, tx: int, ty: int, tz: int) -> bool:
+	var half_t: float = TILE_WORLD * 0.5
+	var wx: float = (float(tx) + 0.5) * TILE_WORLD
+	var wy: float = (float(ty) + 0.5) * TILE_WORLD
+	var wz: float = (float(tz) + 0.5) * TILE_WORLD
+	var c_val: float = vg.eval_sdf(wx, wy, wz)
+	var c_abs: float = absf(c_val)
+	if c_abs <= 26.0:
+		return true
+	if c_abs > 82.0:
+		return false
+	var c_neg: bool = c_val < 0.0
+	var x0: float = wx - half_t
+	var x1: float = wx + half_t
+	var y0: float = wy - half_t
+	var y1: float = wy + half_t
+	var z0: float = wz - half_t
+	var z1: float = wz + half_t
+	for oz in [z0, z1]:
+		for ox in [x0, x1]:
+			for oy in [y0, y1]:
+				var v: float = vg.eval_sdf(ox, oy, oz)
+				if (v < 0.0) != c_neg or absf(v) <= 18.0:
+					return true
+	return false
+
+
 func rebuild_preview() -> Dictionary:
-	var t0: int = Time.get_ticks_usec()
+	_cancel_lab_build()
+	_clear_preview_chunks()
+	_lab_start_us = Time.get_ticks_usec()
+
 	var vg := AscentVoxelGen.new()
 	vg.configure(_draft)
 	var bounds: AscentSettings.StageBounds = vg.bounds
@@ -578,72 +843,87 @@ func rebuild_preview() -> Dictionary:
 			target_y = bounds.II + (bounds.III - bounds.II) * 0.42
 		2:
 			target_y = bounds.III + (bounds.IV - bounds.III) * 0.40
-		_:
+		3:
 			target_y = bounds.IV + 360.0
+		_:
+			# Multi-stage panorama centered across Stage II -> III transition
+			target_y = bounds.III
 
 	var cx: float = _spot_offset_x
 	var cy: float = target_y
 	var cz: float = vg.find_surface_z_at(cx, cy)
 
-	var target_m: float = 160.0 * float(_slice_mult)
-	var lod: int = 1
-	if _slice_mult >= 5:
-		lod = 4
-	elif _slice_mult >= 3:
-		lod = 3
-	elif _slice_mult >= 2:
-		lod = 2
-	var step: int = 1 << lod
-	var xz_vox: int = clampi(int(roundf(target_m / float(step))), 40, 104)
-	var y_vox: int = clampi(int(roundf(float(xz_vox) * 0.65)), 32, 68)
-	var dim := Vector3i(xz_vox, y_vox, xz_vox)
+	_lab_graph = vg.build_voxel_generator_graph(LIVE_VOXEL_SCALE)
+	var half_m: float = _slice_size_m * 0.5
+	var b2: float = bounds.II
+	var relief_scale: float = clampf(maxf(1.0, maxf(vg.hill_height, vg.bastion_height * 0.85)), 1.0, 1.85)
 
-	var mesher := VoxelMesherTransvoxel.new()
-	mesher.transitions_enabled = false
-	mesher.mesh_optimization_enabled = true
-	mesher.mesh_optimization_error_threshold = 0.08
-	mesher.mesh_optimization_target_ratio = 0.30
-	var pad_min: int = mesher.get_minimum_padding()
-	var pad_max: int = mesher.get_maximum_padding()
+	var tx_min: int = int(floorf((cx - half_m) / TILE_WORLD))
+	var tx_max: int = int(floorf((cx + half_m - 0.01) / TILE_WORLD))
+	var tiles: Array[Vector3i] = []
 
-	var half_x: int = int(dim.x / 2)
-	var half_y: int = int(dim.y / 2)
-	var half_z: int = int(dim.z / 2)
-	var cx_i: int = int(roundf(cx))
-	var cy_i: int = int(roundf(cy))
-	var cz_i: int = int(roundf(cz))
+	if _stage_idx == 0:
+		# Stage I is nearly horizontal: slice a crisp square in X x Z and follow base_y(z) vertically
+		var tz_min: int = int(floorf((cz - half_m) / TILE_WORLD))
+		var tz_max: int = int(floorf((cz + half_m - 0.01) / TILE_WORLD))
+		var y_band: float = 24.0 * relief_scale
+		for tz in range(tz_min, tz_max + 1):
+			var z_lo_w: float = float(tz) * TILE_WORLD
+			var z_hi_w: float = float(tz + 1) * TILE_WORLD
+			var ya: float = vg.compute_base_y(z_lo_w)
+			var yb: float = vg.compute_base_y(z_hi_w)
+			var ty_lo: int = int(floorf((minf(ya, yb) - y_band) / TILE_WORLD))
+			var ty_hi: int = int(floorf((maxf(ya, yb) + y_band) / TILE_WORLD))
+			for ty in range(ty_lo, ty_hi + 1):
+				for tx in range(tx_min, tx_max + 1):
+					if _lab_tile_may_cross_surface(vg, tx, ty, tz):
+						tiles.append(Vector3i(tx, ty, tz))
+	else:
+		# Stages II-IV rise steeply up the mountain face: slice X x Y and follow exact surface Z band
+		var ty_min: int = int(floorf((cy - half_m) / TILE_WORLD))
+		var ty_max: int = int(floorf((cy + half_m - 0.01) / TILE_WORLD))
+		for ty in range(ty_min, ty_max + 1):
+			var y_bot: float = clampf(float(ty) * TILE_WORLD, -120.0, 20000.0)
+			var y_top: float = clampf(float(ty + 1) * TILE_WORLD, -120.0, 20000.0)
+			var bz_bot: float = vg.compute_base_z(y_bot)
+			var bz_top: float = vg.compute_base_z(y_top)
+			var s_bot: float = vg.compute_local_slope_s(y_bot)
+			var s_top: float = vg.compute_local_slope_s(y_top)
+			var stage_t: float = AscentMath.smoothstep_val(b2 - 28.0, b2 + 40.0, y_top)
+			var perp_band: float = lerpf(24.0, 86.0, stage_t) * relief_scale
+			var z_min_w: float = minf(bz_bot, bz_top) - perp_band * sqrt(1.0 + s_top * s_top)
+			var z_max_w: float = maxf(bz_bot, bz_top) + perp_band * sqrt(1.0 + s_bot * s_bot)
+			var tz_lo: int = int(floorf(z_min_w / TILE_WORLD))
+			var tz_hi: int = int(ceilf(z_max_w / TILE_WORLD))
+			for tz in range(tz_lo, tz_hi + 1):
+				for tx in range(tx_min, tx_max + 1):
+					if _lab_tile_may_cross_surface(vg, tx, ty, tz):
+						tiles.append(Vector3i(tx, ty, tz))
 
-	var gen: VoxelGeneratorGraph = vg.build_voxel_generator_graph()
-	var vb := VoxelBuffer.new()
-	vb.create(dim.x + pad_min + pad_max, dim.y + pad_min + pad_max, dim.z + pad_min + pad_max)
-	var gen_origin := Vector3i(
-		cx_i - (half_x + pad_min) * step,
-		cy_i - (half_y + pad_min) * step,
-		cz_i - (half_z + pad_min) * step
+	var center_v := Vector3(cx, cy, cz)
+	tiles.sort_custom(func(a: Vector3i, b: Vector3i) -> bool:
+		var pa := (Vector3(a) + Vector3(0.5, 0.5, 0.5)) * TILE_WORLD
+		var pb := (Vector3(b) + Vector3(0.5, 0.5, 0.5)) * TILE_WORLD
+		return center_v.distance_squared_to(pa) < center_v.distance_squared_to(pb)
 	)
-	gen.generate_block(vb, gen_origin, lod)
 
-	var mesh: Mesh = mesher.build_mesh(vb, [])
-	if is_instance_valid(_mesh_inst):
-		_mesh_inst.mesh = mesh
-		_mesh_inst.position = Vector3(
-			float(cx_i - half_x * step),
-			float(cy_i - half_y * step),
-			float(cz_i - half_z * step)
-		)
-		_mesh_inst.scale = Vector3.ONE * float(step)
+	_lab_queue = tiles
+	_lab_total_tiles = tiles.size()
+	_lab_done_tiles = 0
+	_lab_mesh_tiles = 0
 
-	_pivot_base = Vector3(cx, cy, cz)
+	_pivot_base = center_v
 	_update_camera_transform()
 
-	var dt_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
-	var slice_m: int = dim.x * step
-	var st_names: Array[String] = ["Stage I", "Stage II", "Stage III", "Stage IV"]
+	var st_names: Array[String] = ["Stage I", "Stage II", "Stage III", "Stage IV", "All Stages"]
+	_lab_header_txt = "%s (%dm elev, x=%.0fm) · %dm" % [
+		st_names[_stage_idx], int(roundf(cy)), cx, int(roundf(_slice_size_m))
+	]
 	if is_instance_valid(_status_lbl):
-		_status_lbl.text = "%s (%dm elev, x=%.0fm) · %dm slice · Rebuilt in %.0fms · Drag: Rotate · Wheel: Zoom · Middle: Pan" % [
-			st_names[_stage_idx], int(roundf(cy)), cx, slice_m, dt_ms
-		]
+		_status_lbl.text = "%s · Pure LOD0 (2.25m) · Streaming 0/%d tiles..." % [_lab_header_txt, _lab_total_tiles]
+
+	_dispatch_lab_workers()
 	return {
-		"ms": dt_ms,
-		"surfs": mesh.get_surface_count() if mesh != null else 0,
+		"ms": float(Time.get_ticks_usec() - _lab_start_us) / 1000.0,
+		"tiles": _lab_total_tiles,
 	}
