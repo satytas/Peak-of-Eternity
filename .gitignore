@@ -11,6 +11,15 @@ coverage/
 godot/.godot/
 godot/.mono/
 godot/export_presets.cfg
+godot/addons/**/bin/~*
+**/~*.TMP
+
+# Local editor & web bridge tools (kept in private dev repo only)
+.obsidian/
+godot-bridge.mjs
+Start-Godot-Bridge.bat
+.godot-bridge-config.json
+.bridge-token
 
 # Private AI dev notes & local agent instructions (backed up in separate private repo, excluded from public GitHub)
 godot/.ai_notes/
