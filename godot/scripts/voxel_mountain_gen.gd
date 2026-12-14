@@ -56,74 +56,75 @@ var _spawn_z: float = -49.6
 
 
 func _init() -> void:
-	# Preserved Stage I macro rolling hills (untouched period/octaves/seed) + Stage II-IV mountain swells
+	# Preserved Stage I macro rolling hills & Stage II-IV wide sweeping mountain hills (isotropic ground X, Z)
 	noise_macro = ZN_FastNoiseLite.new()
 	noise_macro.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_macro.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_macro.fractal_octaves = 2
-	noise_macro.period = 320.0
+	noise_macro.period = 330.0
 	noise_macro.seed = 101
 
-	# Organic 2-octave domain warping (restores legacy main-branch flowing ridges & winding passes)
+	# Organic 2-octave horizontal domain warping so hills & ridges curve naturally
 	noise_warp_x = ZN_FastNoiseLite.new()
 	noise_warp_x.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_warp_x.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_warp_x.fractal_octaves = 2
-	noise_warp_x.period = 230.0
+	noise_warp_x.period = 270.0
 	noise_warp_x.seed = 808
 
 	noise_warp_y = ZN_FastNoiseLite.new()
 	noise_warp_y.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_warp_y.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_warp_y.fractal_octaves = 2
-	noise_warp_y.period = 210.0
+	noise_warp_y.period = 250.0
 	noise_warp_y.seed = 909
 
-	# Large-scale regional mini-biome mask: broad batches of gentler walkable terrain vs steep cliff massifs
+	# Scattered mini-biome regions: broad calm walkable alpine zones vs dense steep climbable hill massifs
 	noise_region = ZN_FastNoiseLite.new()
 	noise_region.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_region.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_region.fractal_octaves = 2
-	noise_region.period = 360.0
+	noise_region.period = 420.0
 	noise_region.seed = 1010
 
-	# Multi-scale cliff massif footprint (2 smooth octaves for natural broad mountain massifs without pocket craters)
+	# Wide rounded mountain massifs & climbable rocky shoulders (isotropic X, Z)
 	noise_zone = ZN_FastNoiseLite.new()
 	noise_zone.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_zone.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_zone.fractal_octaves = 2
-	noise_zone.period = 165.0
+	noise_zone.period = 240.0
 	noise_zone.seed = 505
 
+	# Wide natural connecting saddle/pass calmer (reduces hill height smoothly — zero trench carving!)
 	noise_pass = ZN_FastNoiseLite.new()
 	noise_pass.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_pass.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_pass.fractal_octaves = 2
-	noise_pass.period = 240.0
+	noise_pass.period = 310.0
 	noise_pass.seed = 606
 
-	# Regional cliff archetype & patch prominence variation
+	# Regional hill-height prominence variation (makes some hills/massifs tower taller while others stay modest)
 	noise_style = ZN_FastNoiseLite.new()
 	noise_style.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_style.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_style.fractal_octaves = 2
-	noise_style.period = 210.0
+	noise_style.period = 260.0
 	noise_style.seed = 1111
 
-	# Broad grounded rocky shoulders & crag formations (wide enough for crisp 2m facets without spiky clutter)
+	# Secondary smaller hills, knolls & natural hillside bumps (kept calmer so Stage II breathes)
 	noise_boulder = ZN_FastNoiseLite.new()
 	noise_boulder.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_boulder.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_boulder.fractal_octaves = 2
-	noise_boulder.period = 92.0
+	noise_boulder.period = 84.0
 	noise_boulder.seed = 1212
 
-	# Smooth FBM base for C-infinity rounded diagonal alpine arêtes (eliminates razor-sharp FRACTAL_RIDGED sawtooth spikes!)
+	# Smooth FBM base for wide diagonal alpine ridges & arêtes
 	noise_ridge = ZN_FastNoiseLite.new()
 	noise_ridge.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_ridge.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_ridge.fractal_octaves = 2
-	noise_ridge.period = 155.0
+	noise_ridge.period = 175.0
 	noise_ridge.seed = 202
 
 	# Broad natural surface undulation
@@ -131,7 +132,7 @@ func _init() -> void:
 	noise_detail.noise_type = ZN_FastNoiseLite.TYPE_OPEN_SIMPLEX_2
 	noise_detail.fractal_type = ZN_FastNoiseLite.FRACTAL_FBM
 	noise_detail.fractal_octaves = 1
-	noise_detail.period = 78.0
+	noise_detail.period = 52.0
 	noise_detail.seed = 303
 
 	noise_cave = ZN_FastNoiseLite.new()
@@ -190,16 +191,16 @@ func configure(s: AscentSettings) -> void:
 	noise_cave.seed = base_seed + 404
 	noise_canyon.seed = base_seed + 707
 
-	noise_macro.period = 320.0 * hill_scale
-	noise_warp_x.period = 230.0 * hill_scale
-	noise_warp_y.period = 210.0 * hill_scale
-	noise_region.period = 360.0 * hill_scale
-	noise_zone.period = 165.0 * hill_scale
-	noise_pass.period = 240.0 * hill_scale
-	noise_style.period = 210.0 * hill_scale
-	noise_boulder.period = 92.0 * hill_scale
-	noise_ridge.period = 155.0 * hill_scale
-	noise_detail.period = 78.0
+	noise_macro.period = 330.0 * hill_scale
+	noise_warp_x.period = 270.0 * hill_scale
+	noise_warp_y.period = 250.0 * hill_scale
+	noise_region.period = 420.0 * hill_scale
+	noise_zone.period = 240.0 * hill_scale
+	noise_pass.period = 310.0 * hill_scale
+	noise_style.period = 260.0 * hill_scale
+	noise_boulder.period = 84.0 * hill_scale
+	noise_ridge.period = 175.0 * hill_scale
+	noise_detail.period = 52.0
 	noise_cave.period = 115.0
 	noise_canyon.period = 290.0 / clampf(canyon_winding, 0.35, 2.4)
 
@@ -243,97 +244,85 @@ func build_voxel_generator_graph(voxel_scale: float = 1.0) -> VoxelGeneratorGrap
 
 	var n_out: int = fn.create_node(VoxelGraphFunction.NODE_OUTPUT_SDF, Vector2(2260, 140))
 
-	# Native 2D mountain-face noises (NODE_FAST_NOISE_2D) are ~2.5-3x faster in C++ SIMD than 3D noise
-	# and keep SDF mathematically monotonic in Z (zero floating blobs); caves stay true 3D (x, y, z)!
+	# Isotropic horizontal (x, z) mountain noises eliminate uphill stretching, pinched folds & worm-grooves!
 	var n_m: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(120, -240))
 	fn.set_node_param(n_m, 0, noise_macro)
 	fn.add_connection(n_x, 0, n_m, 0)
-	fn.add_connection(n_y, 0, n_m, 1)
+	fn.add_connection(n_z, 0, n_m, 1)
 
 	var n_wx: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(120, -140))
 	fn.set_node_param(n_wx, 0, noise_warp_x)
 	fn.add_connection(n_x, 0, n_wx, 0)
-	fn.add_connection(n_y, 0, n_wx, 1)
+	fn.add_connection(n_z, 0, n_wx, 1)
 
-	var n_wy: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(120, -50))
-	fn.set_node_param(n_wy, 0, noise_warp_y)
-	fn.add_connection(n_x, 0, n_wy, 0)
-	fn.add_connection(n_y, 0, n_wy, 1)
+	var n_wz: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(120, -50))
+	fn.set_node_param(n_wz, 0, noise_warp_y)
+	fn.add_connection(n_x, 0, n_wz, 0)
+	fn.add_connection(n_z, 0, n_wz, 1)
 
 	var n_reg_n: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(120, 40))
 	fn.set_node_param(n_reg_n, 0, noise_region)
 	fn.add_connection(n_x, 0, n_reg_n, 0)
-	fn.add_connection(n_y, 0, n_reg_n, 1)
+	fn.add_connection(n_z, 0, n_reg_n, 1)
 
 	var n_d: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(120, 140))
 	fn.set_node_param(n_d, 0, noise_detail)
 	fn.add_connection(n_x, 0, n_d, 0)
-	fn.add_connection(n_y, 0, n_d, 1)
+	fn.add_connection(n_z, 0, n_d, 1)
 
-	var n_c: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_3D, Vector2(120, 230))
-	fn.set_node_param(n_c, 0, noise_cave)
-	fn.add_connection(n_x, 0, n_c, 0)
-	fn.add_connection(n_y, 0, n_c, 1)
-	fn.add_connection(n_z, 0, n_c, 2)
-
-	# Domain-warped coordinates (px, py) for natural flowing mountain geology in Stage II+
-	var wx_amp: float = 40.0 * warp_strength
-	var wy_amp: float = 32.0 * warp_strength
+	# Gentle horizontal domain-warped coordinates (px, pz) for organic curving alpine ridges & valleys
+	var wx_amp: float = 32.0 * warp_strength
+	var wz_amp: float = 32.0 * warp_strength
 	var n_px: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(300, -140))
 	fn.set_node_param(n_px, 0, "x + wx * %.4f" % wx_amp)
 	fn.set_expression_node_inputs(n_px, PackedStringArray(["x", "wx"]))
 	fn.add_connection(n_x, 0, n_px, 0)
 	fn.add_connection(n_wx, 0, n_px, 1)
 
-	var n_py: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(300, -50))
-	fn.set_node_param(n_py, 0, "y + wy * %.4f" % wy_amp)
-	fn.set_expression_node_inputs(n_py, PackedStringArray(["y", "wy"]))
-	fn.add_connection(n_y, 0, n_py, 0)
-	fn.add_connection(n_wy, 0, n_py, 1)
+	var n_pz: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(300, -50))
+	fn.set_node_param(n_pz, 0, "z + wz * %.4f" % wz_amp)
+	fn.set_expression_node_inputs(n_pz, PackedStringArray(["z", "wz"]))
+	fn.add_connection(n_z, 0, n_pz, 0)
+	fn.add_connection(n_wz, 0, n_pz, 1)
 
-	# Warped 2D geology noises: cliff massifs, winding passes, geological archetype style, rocky outcrops & diagonal ridges
+	# Warped 2D ground geology noises: massif shoulders, hill prominence, smaller hills & ridges
 	var n_zn: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(480, -260))
 	fn.set_node_param(n_zn, 0, noise_zone)
 	fn.add_connection(n_px, 0, n_zn, 0)
-	fn.add_connection(n_py, 0, n_zn, 1)
+	fn.add_connection(n_pz, 0, n_zn, 1)
 
-	var n_p: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(480, -170))
-	fn.set_node_param(n_p, 0, noise_pass)
-	fn.add_connection(n_px, 0, n_p, 0)
-	fn.add_connection(n_py, 0, n_p, 1)
-
-	var n_st: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(480, -80))
+	var n_st: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(480, -100))
 	fn.set_node_param(n_st, 0, noise_style)
 	fn.add_connection(n_px, 0, n_st, 0)
-	fn.add_connection(n_py, 0, n_st, 1)
+	fn.add_connection(n_pz, 0, n_st, 1)
 
-	var n_bld: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(480, 10))
+	var n_bld: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(480, -20))
 	fn.set_node_param(n_bld, 0, noise_boulder)
 	fn.add_connection(n_px, 0, n_bld, 0)
-	fn.add_connection(n_py, 0, n_bld, 1)
+	fn.add_connection(n_pz, 0, n_bld, 1)
 
-	# Skewed ridge coordinates for diagonal alpine arêtes (mirrors legacy main skew_dir)
-	var n_rx: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(480, 100))
-	fn.set_node_param(n_rx, 0, "px + py * 0.38")
-	fn.set_expression_node_inputs(n_rx, PackedStringArray(["px", "py"]))
+	# Diagonal rotated ground coordinates for natural cross-slope alpine ridges & spurs
+	var n_rx: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(480, 60))
+	fn.set_node_param(n_rx, 0, "px + pz * 0.42")
+	fn.set_expression_node_inputs(n_rx, PackedStringArray(["px", "pz"]))
 	fn.add_connection(n_px, 0, n_rx, 0)
-	fn.add_connection(n_py, 0, n_rx, 1)
+	fn.add_connection(n_pz, 0, n_rx, 1)
 
-	var n_ry: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(480, 180))
-	fn.set_node_param(n_ry, 0, "py - px * 0.30")
-	fn.set_expression_node_inputs(n_ry, PackedStringArray(["px", "py"]))
-	fn.add_connection(n_px, 0, n_ry, 0)
-	fn.add_connection(n_py, 0, n_ry, 1)
+	var n_rz: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(480, 140))
+	fn.set_node_param(n_rz, 0, "pz - px * 0.35")
+	fn.set_expression_node_inputs(n_rz, PackedStringArray(["px", "pz"]))
+	fn.add_connection(n_px, 0, n_rz, 0)
+	fn.add_connection(n_pz, 0, n_rz, 1)
 
-	var n_r: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(660, 120))
+	var n_r: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(660, 100))
 	fn.set_node_param(n_r, 0, noise_ridge)
 	fn.add_connection(n_rx, 0, n_r, 0)
-	fn.add_connection(n_ry, 0, n_r, 1)
+	fn.add_connection(n_rz, 0, n_r, 1)
 
-	# Stage transition weights ta, tb, tc via native C++ Smoothstep nodes
+	# Stage transition weights ta, tb, tc via native C++ Smoothstep nodes (gentle natural foothill rise out of Stage I)
 	var n_ta: int = fn.create_node(VoxelGraphFunction.NODE_SMOOTHSTEP, Vector2(120, 350))
-	fn.set_node_param(n_ta, 0, bounds.II - 18.0)
-	fn.set_node_param(n_ta, 1, bounds.II + 36.0)
+	fn.set_node_param(n_ta, 0, bounds.II - 5.0)
+	fn.set_node_param(n_ta, 1, bounds.II + 95.0)
 	fn.add_connection(n_y, 0, n_ta, 0)
 
 	var n_tb: int = fn.create_node(VoxelGraphFunction.NODE_SMOOTHSTEP, Vector2(120, 430))
@@ -483,281 +472,190 @@ func build_voxel_generator_graph(voxel_scale: float = 1.0) -> VoxelGeneratorGrap
 	fn.add_connection(n_x, 0, n_calm, 0)
 	fn.add_connection(n_dz, 0, n_calm, 1)
 
-	# Regional mini-biome mask rg in [0, 1]: large organic batches of walkable terrain vs steep cliff massifs
-	var gentle_floor: float = 0.85 if (steepness <= 0.85 and cliff_coverage <= 0.80) else 0.0
-	var rg_off: float = 0.06 - 0.28 * biome_balance
+	# Scattered mini-biome regions (broad calm walkable alpine basins vs dense tall hill massifs)
+	# Smooth broad transition (no narrow abs(p) cuts slicing through hills!)
+	var gentle_floor: float = 0.80 if (steepness <= 0.85 and cliff_coverage <= 0.80) else 0.0
+	var rg_off: float = 0.06 - 0.28 * biome_balance + 0.16 * (pass_width - 1.0)
 	var rg_inner: String = ("reg + %.4f" % rg_off) if rg_off >= 0.0 else ("reg - %.4f" % absf(rg_off))
-	var n_rg: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(520, 310))
-	fn.set_node_param(n_rg, 0, "max(%.4f, clamp((%s) / 0.42, 0.0, 1.0))" % [gentle_floor, rg_inner])
-	fn.set_expression_node_inputs(n_rg, PackedStringArray(["reg"]))
-	fn.add_connection(n_reg_n, 0, n_rg, 0)
+	var n_rg_lin: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(520, 310))
+	fn.set_node_param(n_rg_lin, 0, "max(%.4f, clamp((%s) / 0.44, 0.0, 1.0))" % [gentle_floor, rg_inner])
+	fn.set_expression_node_inputs(n_rg_lin, PackedStringArray(["reg"]))
+	fn.add_connection(n_reg_n, 0, n_rg_lin, 0)
 
-	# Organic walkable pass batches: wide domain-warped U-valley passes + broad gentle-region benches
-	var pw_base: float = 0.048 * pass_width
-	var pw_fade: float = maxf(0.035, 0.175 * pass_width)
-	var n_rgw: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(680, -190))
-	fn.set_node_param(n_rgw, 0, "1.0 + 0.75 * rg")
-	fn.set_expression_node_inputs(n_rgw, PackedStringArray(["rg"]))
-	fn.add_connection(n_rg, 0, n_rgw, 0)
+	var n_rg: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(680, 310))
+	fn.set_node_param(n_rg, 0, "(3.0 - 2.0 * rt) * rt * rt")
+	fn.set_expression_node_inputs(n_rg, PackedStringArray(["rt"]))
+	fn.add_connection(n_rg_lin, 0, n_rg, 0)
 
-	var n_corr_raw: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(780, -190))
-	fn.set_node_param(n_corr_raw, 0, "1.0 - clamp((abs(p) - %.5f * rgw) / (%.5f * rgw), 0.0, 1.0)" % [pw_base, pw_fade])
-	fn.set_expression_node_inputs(n_corr_raw, PackedStringArray(["p", "rgw"]))
-	fn.add_connection(n_p, 0, n_corr_raw, 0)
-	fn.add_connection(n_rgw, 0, n_corr_raw, 1)
-
-	var n_corr: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(880, -190))
-	fn.set_node_param(n_corr, 0, "(3.0 - 2.0 * cr) * cr * cr")
-	fn.set_expression_node_inputs(n_corr, PackedStringArray(["cr"]))
-	fn.add_connection(n_corr_raw, 0, n_corr, 0)
-
-	var n_bench: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(820, -110))
-	fn.set_node_param(n_bench, 0, "(1.0 - clamp((zn + 0.02) / 0.30, 0.0, 1.0)) * 0.78 * rg")
-	fn.set_expression_node_inputs(n_bench, PackedStringArray(["zn", "rg"]))
-	fn.add_connection(n_zn, 0, n_bench, 0)
-	fn.add_connection(n_rg, 0, n_bench, 1)
-
-	var n_cb_diff: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(900, -110))
-	fn.set_node_param(n_cb_diff, 0, "corr - bench")
-	fn.set_expression_node_inputs(n_cb_diff, PackedStringArray(["corr", "bench"]))
-	fn.add_connection(n_corr, 0, n_cb_diff, 0)
-	fn.add_connection(n_bench, 0, n_cb_diff, 1)
-
-	var n_pass: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(990, -150))
-	fn.set_node_param(n_pass, 0, "clamp((corr + bench + sqrt(cb * cb + 0.04)) * 0.5, 0.0, 1.0) * ta")
-	fn.set_expression_node_inputs(n_pass, PackedStringArray(["corr", "bench", "cb", "ta"]))
-	fn.add_connection(n_corr, 0, n_pass, 0)
-	fn.add_connection(n_bench, 0, n_pass, 1)
-	fn.add_connection(n_cb_diff, 0, n_pass, 2)
-	fn.add_connection(n_ta, 0, n_pass, 3)
-
-	# Regional cliff massif patches cm in [0, 1] with C1 smoothstep apron (eliminates sharp V-crevice sawtooth!)
-	var cov_shift: float = 0.18 * (cliff_coverage - 1.0)
-	var flat_damp: float = clampf(0.74 * pass_flatness, 0.0, 0.90)
-	var zn_base: float = 0.04 - cov_shift - 0.16 * biome_balance
+	# Broad gently-sloped mountain massif footprint cm in [0, 1] (wide 0.72 apron eliminates vertical thumb/stump edges!)
+	var cov_shift: float = 0.20 * (cliff_coverage - 1.0)
+	var zn_base: float = -0.02 - cov_shift - 0.14 * biome_balance
 	var zn_head: String = ("%.4f" % zn_base) if zn_base >= 0.0 else ("0.0 - %.4f" % absf(zn_base))
 	var n_zn_th: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(820, -290))
-	fn.set_node_param(n_zn_th, 0, "%s + 0.20 * rg - tb * 0.07 - tc * 0.06" % zn_head)
+	fn.set_node_param(n_zn_th, 0, "%s + 0.22 * rg - tb * 0.07 - tc * 0.07" % zn_head)
 	fn.set_expression_node_inputs(n_zn_th, PackedStringArray(["rg", "tb", "tc"]))
 	fn.add_connection(n_rg, 0, n_zn_th, 0)
 	fn.add_connection(n_tb, 0, n_zn_th, 1)
 	fn.add_connection(n_tc, 0, n_zn_th, 2)
 
 	var n_cliff_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(920, -270))
-	fn.set_node_param(n_cliff_t, 0, "clamp((zn - th) / 0.52, 0.0, 1.0)")
+	fn.set_node_param(n_cliff_t, 0, "clamp((zn - th) / 0.72, 0.0, 1.0)")
 	fn.set_expression_node_inputs(n_cliff_t, PackedStringArray(["zn", "th"]))
 	fn.add_connection(n_zn, 0, n_cliff_t, 0)
 	fn.add_connection(n_zn_th, 0, n_cliff_t, 1)
 
 	var n_cliff: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1020, -270))
-	fn.set_node_param(n_cliff, 0, "(3.0 - 2.0 * ct) * (1.0 - ip * %.4f) * ct * ct * ta * calm" % flat_damp)
-	fn.set_expression_node_inputs(n_cliff, PackedStringArray(["ct", "ip", "ta", "calm"]))
+	fn.set_node_param(n_cliff, 0, "(3.0 - 2.0 * ct) * ct * ct * ta * calm")
+	fn.set_expression_node_inputs(n_cliff, PackedStringArray(["ct", "ta", "calm"]))
 	fn.add_connection(n_cliff_t, 0, n_cliff, 0)
-	fn.add_connection(n_pass, 0, n_cliff, 1)
-	fn.add_connection(n_ta, 0, n_cliff, 2)
-	fn.add_connection(n_calm, 0, n_cliff, 3)
+	fn.add_connection(n_ta, 0, n_cliff, 1)
+	fn.add_connection(n_calm, 0, n_cliff, 2)
 
 	var sc: float = stage_contrast
 	var hh: float = hill_height
 	var cr: float = cliff_relief
 	var rs: float = ridge_sharpness
-	var ts: float = terrace_strength
 	var sr: float = surface_roughness
 	var bh: float = bastion_height
 	var bs: float = boulder_strength
-	var p_damp: float = clampf(0.74 * pass_flatness, 0.0, 0.94)
-	var p_damp_bld: float = clampf(0.65 * pass_flatness, 0.0, 0.92)
-	var p_bed: float = 4.4 * pass_flatness
-	var cave_thresh: float = clampf(0.64 - cave_frequency * 0.07, 0.38, 0.74)
-	var cave_amp: float = 13.5 * clampf(cave_frequency, 0.0, 2.2)
+	var rg_damp_m: float = clampf(0.68 * pass_flatness, 0.0, 0.82)
+	var rg_damp_b: float = clampf(0.68 * pass_flatness, 0.0, 0.84)
+	var rg_damp_c2: float = clampf(0.90 * pass_flatness, 0.0, 0.96)
+	var rg_damp_c3: float = clampf(0.76 * pass_flatness, 0.0, 0.88)
+	var rg_damp_c4: float = clampf(0.62 * pass_flatness, 0.0, 0.78)
 
-	# Normalized geological modulators (C-infinity smooth rounded ridge spine eliminates sawtooth spikes!)
+	# Smooth knoll, rounded ridge spine & gentle regional hill-height variation (some hills taller, some smaller)
 	var n_bp: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(840, -20))
-	fn.set_node_param(n_bp, 0, "clamp((bld + 0.30) / 0.85, 0.0, 1.0)")
+	fn.set_node_param(n_bp, 0, "clamp((bld + 0.40) / 0.90, 0.0, 1.0)")
 	fn.set_expression_node_inputs(n_bp, PackedStringArray(["bld"]))
 	fn.add_connection(n_bld, 0, n_bp, 0)
 
 	var n_rp: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(840, 40))
-	fn.set_node_param(n_rp, 0, "clamp((0.74 - sqrt(r * r + 0.08)) / 0.56, 0.0, 1.0)")
+	fn.set_node_param(n_rp, 0, "clamp((0.74 - sqrt(r * r + 0.14)) / 0.56, 0.0, 1.0)")
 	fn.set_expression_node_inputs(n_rp, PackedStringArray(["r"]))
 	fn.add_connection(n_r, 0, n_rp, 0)
 
-	var n_sp: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(840, 100))
-	fn.set_node_param(n_sp, 0, "clamp((st + 0.35) / 0.70, 0.0, 1.0)")
-	fn.set_expression_node_inputs(n_sp, PackedStringArray(["st"]))
-	fn.add_connection(n_st, 0, n_sp, 0)
-
-	var n_pi: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(840, 160))
-	fn.set_node_param(n_pi, 0, "0.60 + 0.85 * clamp((st + 0.42) / 0.84, 0.0, 1.0)")
+	var n_pi: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(840, 100))
+	fn.set_node_param(n_pi, 0, "0.62 + 0.72 * clamp((st + 0.40) / 0.80, 0.0, 1.0)")
 	fn.set_expression_node_inputs(n_pi, PackedStringArray(["st"]))
 	fn.add_connection(n_st, 0, n_pi, 0)
 
-	# Broad realistic stage-distinct rock bastions (parens always precede identifiers!)
+	# Stage-aware calm-biome damping: Stage II walkable mini-biomes stay genuinely open & calm, while Stage III/IV ramp steeper
+	var n_cdamp: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(980, 160))
+	fn.set_node_param(n_cdamp, 0, "1.0 - (wb * %.4f + wc * %.4f + tc * %.4f) * rg" % [rg_damp_c2, rg_damp_c3, rg_damp_c4])
+	fn.set_expression_node_inputs(n_cdamp, PackedStringArray(["wb", "wc", "tc", "rg"]))
+	fn.add_connection(n_wb, 0, n_cdamp, 0)
+	fn.add_connection(n_wc, 0, n_cdamp, 1)
+	fn.add_connection(n_tc, 0, n_cdamp, 2)
+	fn.add_connection(n_rg, 0, n_cdamp, 3)
+
+	# Broad natural mountain shoulders & tall massifs (balanced height vs width => zero vertical stumps!)
 	var n_bsa: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, -320))
-	fn.set_node_param(n_bsa, 0, "(0.45 + 0.72 * bp + 0.30 * sp) * %.4f * wb" % (12.5 * cr * bh))
-	fn.set_expression_node_inputs(n_bsa, PackedStringArray(["bp", "sp", "wb"]))
+	fn.set_node_param(n_bsa, 0, "(0.58 + 0.42 * bp) * %.4f * wb" % (18.5 * cr * bh))
+	fn.set_expression_node_inputs(n_bsa, PackedStringArray(["bp", "wb"]))
 	fn.add_connection(n_bp, 0, n_bsa, 0)
-	fn.add_connection(n_sp, 0, n_bsa, 1)
-	fn.add_connection(n_wb, 0, n_bsa, 2)
+	fn.add_connection(n_wb, 0, n_bsa, 1)
 
 	var n_bsb: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, -250))
-	fn.set_node_param(n_bsb, 0, "(0.42 + 0.80 * rp + 0.28 * bp) * %.4f * wc" % (15.0 * cr * sc * bh))
-	fn.set_expression_node_inputs(n_bsb, PackedStringArray(["rp", "bp", "wc"]))
+	fn.set_node_param(n_bsb, 0, "(0.50 + 0.50 * rp) * %.4f * wc" % (23.0 * cr * sc * bh))
+	fn.set_expression_node_inputs(n_bsb, PackedStringArray(["rp", "wc"]))
 	fn.add_connection(n_rp, 0, n_bsb, 0)
-	fn.add_connection(n_bp, 0, n_bsb, 1)
-	fn.add_connection(n_wc, 0, n_bsb, 2)
+	fn.add_connection(n_wc, 0, n_bsb, 1)
 
 	var n_bsc: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, -180))
-	fn.set_node_param(n_bsc, 0, "(0.48 + 0.56 * rp + 0.36 * bp + 0.28 * sqrt(st * st + 0.06)) * %.4f * tc" % (14.5 * cr * sc * bh))
-	fn.set_expression_node_inputs(n_bsc, PackedStringArray(["rp", "bp", "st", "tc"]))
+	fn.set_node_param(n_bsc, 0, "(0.48 + 0.34 * rp + 0.22 * bp) * %.4f * tc" % (27.0 * cr * sc * bh))
+	fn.set_expression_node_inputs(n_bsc, PackedStringArray(["rp", "bp", "tc"]))
 	fn.add_connection(n_rp, 0, n_bsc, 0)
 	fn.add_connection(n_bp, 0, n_bsc, 1)
-	fn.add_connection(n_st, 0, n_bsc, 2)
-	fn.add_connection(n_tc, 0, n_bsc, 3)
+	fn.add_connection(n_tc, 0, n_bsc, 2)
 
-	var n_raw_bast: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1300, -250))
-	fn.set_node_param(n_raw_bast, 0, "(1.0 - 0.45 * rg) * (bsa + bsb + bsc) * cm * pi")
-	fn.set_expression_node_inputs(n_raw_bast, PackedStringArray(["rg", "bsa", "bsb", "bsc", "cm", "pi"]))
-	fn.add_connection(n_rg, 0, n_raw_bast, 0)
-	fn.add_connection(n_bsa, 0, n_raw_bast, 1)
-	fn.add_connection(n_bsb, 0, n_raw_bast, 2)
-	fn.add_connection(n_bsc, 0, n_raw_bast, 3)
-	fn.add_connection(n_cliff, 0, n_raw_bast, 4)
-	fn.add_connection(n_pi, 0, n_raw_bast, 5)
+	var n_bast: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, -250))
+	fn.set_node_param(n_bast, 0, "(bsa + bsb + bsc) * cd * cm * pi")
+	fn.set_expression_node_inputs(n_bast, PackedStringArray(["bsa", "bsb", "bsc", "cd", "cm", "pi"]))
+	fn.add_connection(n_bsa, 0, n_bast, 0)
+	fn.add_connection(n_bsb, 0, n_bast, 1)
+	fn.add_connection(n_bsc, 0, n_bast, 2)
+	fn.add_connection(n_cdamp, 0, n_bast, 3)
+	fn.add_connection(n_cliff, 0, n_bast, 4)
+	fn.add_connection(n_pi, 0, n_bast, 5)
 
-	var n_bast_d: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1460, -290))
-	fn.set_node_param(n_bast_d, 0, "1.0 + abs(rb) / 20.0")
-	fn.set_expression_node_inputs(n_bast_d, PackedStringArray(["rb"]))
-	fn.add_connection(n_raw_bast, 0, n_bast_d, 0)
-
-	var n_bast: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1600, -250))
-	fn.set_node_param(n_bast, 0, "rb / bd")
-	fn.set_expression_node_inputs(n_bast, PackedStringArray(["rb", "bd"]))
-	fn.add_connection(n_raw_bast, 0, n_bast, 0)
-	fn.add_connection(n_bast_d, 0, n_bast, 1)
-
-	# Broad gentle geological shelves (zero pinched overhang creases or sawtooth ripples!)
-	var n_la: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, -60))
-	fn.set_node_param(n_la, 0, "sin(0.11 * y + m * 2.0) * %.4f * wa" % (0.20 * ts))
-	fn.set_expression_node_inputs(n_la, PackedStringArray(["y", "m", "wa"]))
-	fn.add_connection(n_y, 0, n_la, 0)
-	fn.add_connection(n_m, 0, n_la, 1)
-	fn.add_connection(n_wa, 0, n_la, 2)
-
-	var n_lb: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 10))
-	fn.set_node_param(n_lb, 0, "sin(0.11 * y + m * 2.4 + bld * 1.8 + st * 1.4) * (1.0 - 0.50 * rg) * %.4f * wb * cm" % (2.15 * ts))
-	fn.set_expression_node_inputs(n_lb, PackedStringArray(["y", "m", "bld", "st", "rg", "wb", "cm"]))
-	fn.add_connection(n_y, 0, n_lb, 0)
-	fn.add_connection(n_m, 0, n_lb, 1)
-	fn.add_connection(n_bld, 0, n_lb, 2)
-	fn.add_connection(n_st, 0, n_lb, 3)
-	fn.add_connection(n_rg, 0, n_lb, 4)
-	fn.add_connection(n_wb, 0, n_lb, 5)
-	fn.add_connection(n_cliff, 0, n_lb, 6)
-
-	var n_lc: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 80))
-	fn.set_node_param(n_lc, 0, "sin(0.08 * y + m * 2.0 + r * 1.4) * %.4f * wc" % (0.95 * ts))
-	fn.set_expression_node_inputs(n_lc, PackedStringArray(["y", "m", "r", "wc"]))
-	fn.add_connection(n_y, 0, n_lc, 0)
-	fn.add_connection(n_m, 0, n_lc, 1)
-	fn.add_connection(n_r, 0, n_lc, 2)
-	fn.add_connection(n_wc, 0, n_lc, 3)
-
-	var n_ld: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 150))
-	fn.set_node_param(n_ld, 0, "sin(0.075 * y + m * 1.8 + st * 1.2) * %.4f * tc" % (1.85 * ts * sc))
-	fn.set_expression_node_inputs(n_ld, PackedStringArray(["y", "m", "st", "tc"]))
-	fn.add_connection(n_y, 0, n_ld, 0)
-	fn.add_connection(n_m, 0, n_ld, 1)
-	fn.add_connection(n_st, 0, n_ld, 2)
-	fn.add_connection(n_tc, 0, n_ld, 3)
-
-	var n_terr: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 40))
-	fn.set_node_param(n_terr, 0, "la + lb + lc * cm + ld * cm")
-	fn.set_expression_node_inputs(n_terr, PackedStringArray(["la", "lb", "lc", "ld", "cm"]))
-	fn.add_connection(n_la, 0, n_terr, 0)
-	fn.add_connection(n_lb, 0, n_terr, 1)
-	fn.add_connection(n_lc, 0, n_terr, 2)
-	fn.add_connection(n_ld, 0, n_terr, 3)
-	fn.add_connection(n_cliff, 0, n_terr, 4)
-
-	# Macro, ridge, boulder, and detail layers (all pure-letter names, zero ident-op-paren!)
-	var n_ma: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, -130))
-	fn.set_node_param(n_ma, 0, "wa * %.4f + wb * %.4f + wc * %.4f + tc * %.4f" % [4.8 * hh, 16.5 * hh, 21.0 * hh * sc, 22.0 * hh * sc])
+	# Wide sweeping alpine hills & tall broad peaks (main hero landform — natural sloping flanks!)
+	var n_ma: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, -100))
+	fn.set_node_param(n_ma, 0, "wa * %.4f + wb * %.4f + wc * %.4f + tc * %.4f" % [5.8 * hh, 31.0 * hh, 36.0 * hh * sc, 40.0 * hh * sc])
 	fn.set_expression_node_inputs(n_ma, PackedStringArray(["wa", "wb", "wc", "tc"]))
 	fn.add_connection(n_wa, 0, n_ma, 0)
 	fn.add_connection(n_wb, 0, n_ma, 1)
 	fn.add_connection(n_wc, 0, n_ma, 2)
 	fn.add_connection(n_tc, 0, n_ma, 3)
 
-	var n_macro_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, -130))
-	fn.set_node_param(n_macro_t, 0, "(1.0 - ip * %.4f) * ma * m" % p_damp)
-	fn.set_expression_node_inputs(n_macro_t, PackedStringArray(["ip", "ma", "m"]))
-	fn.add_connection(n_pass, 0, n_macro_t, 0)
-	fn.add_connection(n_ma, 0, n_macro_t, 1)
-	fn.add_connection(n_m, 0, n_macro_t, 2)
+	var n_macro_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, -100))
+	fn.set_node_param(n_macro_t, 0, "(1.0 - %.4f * rg * ta) * (0.72 + 0.36 * pi * ta) * ma * m" % rg_damp_m)
+	fn.set_expression_node_inputs(n_macro_t, PackedStringArray(["rg", "ta", "pi", "ma", "m"]))
+	fn.add_connection(n_rg, 0, n_macro_t, 0)
+	fn.add_connection(n_ta, 0, n_macro_t, 1)
+	fn.add_connection(n_pi, 0, n_macro_t, 2)
+	fn.add_connection(n_ma, 0, n_macro_t, 3)
+	fn.add_connection(n_m, 0, n_macro_t, 4)
 
-	var n_ra: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 230))
-	fn.set_node_param(n_ra, 0, "wb * %.4f + wc * %.4f + tc * %.4f" % [6.5 * rs, 15.5 * rs * sc, 15.0 * rs * sc])
+	# Broad diagonal alpine ridges & climbable mountain spurs (natural angled faces, zero vertical columns!)
+	var n_ra: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 40))
+	fn.set_node_param(n_ra, 0, "wb * %.4f + wc * %.4f + tc * %.4f" % [16.5 * rs, 22.5 * rs * sc, 26.5 * rs * sc])
 	fn.set_expression_node_inputs(n_ra, PackedStringArray(["wb", "wc", "tc"]))
 	fn.add_connection(n_wb, 0, n_ra, 0)
 	fn.add_connection(n_wc, 0, n_ra, 1)
 	fn.add_connection(n_tc, 0, n_ra, 2)
 
-	var n_ridge_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 230))
-	fn.set_node_param(n_ridge_t, 0, "(1.0 - ip * %.4f) * (1.0 - 0.66 * rg) * (0.28 + cm * 0.72) * ra * rp" % p_damp)
-	fn.set_expression_node_inputs(n_ridge_t, PackedStringArray(["ip", "rg", "cm", "ra", "rp"]))
-	fn.add_connection(n_pass, 0, n_ridge_t, 0)
-	fn.add_connection(n_rg, 0, n_ridge_t, 1)
-	fn.add_connection(n_cliff, 0, n_ridge_t, 2)
-	fn.add_connection(n_ra, 0, n_ridge_t, 3)
-	fn.add_connection(n_rp, 0, n_ridge_t, 4)
+	var n_ridge_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 40))
+	fn.set_node_param(n_ridge_t, 0, "(0.35 + 0.65 * cm) * cd * ra * rp")
+	fn.set_expression_node_inputs(n_ridge_t, PackedStringArray(["cm", "cd", "ra", "rp"]))
+	fn.add_connection(n_cliff, 0, n_ridge_t, 0)
+	fn.add_connection(n_cdamp, 0, n_ridge_t, 1)
+	fn.add_connection(n_ra, 0, n_ridge_t, 2)
+	fn.add_connection(n_rp, 0, n_ridge_t, 3)
 
-	var n_ba: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 310))
-	fn.set_node_param(n_ba, 0, "wb * %.4f + wc * %.4f + tc * %.4f" % [3.4 * cr * bs, 1.9 * cr * bs, 2.4 * cr * sc * bs])
+	# Secondary smaller hills & knolls (subtle small hills mixed naturally across the landscape)
+	var n_ba: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 160))
+	fn.set_node_param(n_ba, 0, "wb * %.4f + wc * %.4f + tc * %.4f" % [5.2 * cr * bs, 6.8 * cr * bs, 7.8 * cr * sc * bs])
 	fn.set_expression_node_inputs(n_ba, PackedStringArray(["wb", "wc", "tc"]))
 	fn.add_connection(n_wb, 0, n_ba, 0)
 	fn.add_connection(n_wc, 0, n_ba, 1)
 	fn.add_connection(n_tc, 0, n_ba, 2)
 
-	var n_bld_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 310))
-	fn.set_node_param(n_bld_t, 0, "(1.0 - ip * %.4f) * (1.0 - 0.48 * rg) * (0.35 + cm * 0.65) * ba * bld" % p_damp_bld)
-	fn.set_expression_node_inputs(n_bld_t, PackedStringArray(["ip", "rg", "cm", "ba", "bld"]))
-	fn.add_connection(n_pass, 0, n_bld_t, 0)
-	fn.add_connection(n_rg, 0, n_bld_t, 1)
-	fn.add_connection(n_cliff, 0, n_bld_t, 2)
-	fn.add_connection(n_ba, 0, n_bld_t, 3)
-	fn.add_connection(n_bld, 0, n_bld_t, 4)
+	var n_bld_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 160))
+	fn.set_node_param(n_bld_t, 0, "(1.0 - %.4f * rg) * (0.45 + 0.55 * cm) * ba * bld" % rg_damp_b)
+	fn.set_expression_node_inputs(n_bld_t, PackedStringArray(["rg", "cm", "ba", "bld"]))
+	fn.add_connection(n_rg, 0, n_bld_t, 0)
+	fn.add_connection(n_cliff, 0, n_bld_t, 1)
+	fn.add_connection(n_ba, 0, n_bld_t, 2)
+	fn.add_connection(n_bld, 0, n_bld_t, 3)
 
-	var n_da: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 390))
-	fn.set_node_param(n_da, 0, "wa * %.4f + wb * %.4f + wc * %.4f + tc * %.4f" % [0.65 * sr, 1.05 * sr, 0.75 * sr, 0.90 * sr])
+	# Natural fine surface undulation (calmer in Stage II so hills read clean & grand)
+	var n_da: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1120, 270))
+	fn.set_node_param(n_da, 0, "wa * %.4f + wb * %.4f + wc * %.4f + tc * %.4f" % [1.10 * sr, 1.25 * sr, 1.60 * sr, 1.85 * sr])
 	fn.set_expression_node_inputs(n_da, PackedStringArray(["wa", "wb", "wc", "tc"]))
 	fn.add_connection(n_wa, 0, n_da, 0)
 	fn.add_connection(n_wb, 0, n_da, 1)
 	fn.add_connection(n_wc, 0, n_da, 2)
 	fn.add_connection(n_tc, 0, n_da, 3)
 
-	var n_det_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 390))
-	fn.set_node_param(n_det_t, 0, "(0.45 + cm * 0.55) * (1.0 - 0.30 * rg * ta) * da * d")
-	fn.set_expression_node_inputs(n_det_t, PackedStringArray(["cm", "rg", "ta", "da", "d"]))
-	fn.add_connection(n_cliff, 0, n_det_t, 0)
-	fn.add_connection(n_rg, 0, n_det_t, 1)
-	fn.add_connection(n_ta, 0, n_det_t, 2)
-	fn.add_connection(n_da, 0, n_det_t, 3)
-	fn.add_connection(n_d, 0, n_det_t, 4)
+	var n_det_t: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 270))
+	fn.set_node_param(n_det_t, 0, "da * d")
+	fn.set_expression_node_inputs(n_det_t, PackedStringArray(["da", "d"]))
+	fn.add_connection(n_da, 0, n_det_t, 0)
+	fn.add_connection(n_d, 0, n_det_t, 1)
 
 	var n_raw_surf: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1560, 60))
-	fn.set_node_param(n_raw_surf, 0, "mt - bast - rt - bt + terr + dt")
-	fn.set_expression_node_inputs(n_raw_surf, PackedStringArray(["mt", "bast", "rt", "bt", "terr", "dt"]))
+	fn.set_node_param(n_raw_surf, 0, "mt - bast - rt - bt + dt")
+	fn.set_expression_node_inputs(n_raw_surf, PackedStringArray(["mt", "bast", "rt", "bt", "dt"]))
 	fn.add_connection(n_macro_t, 0, n_raw_surf, 0)
 	fn.add_connection(n_bast, 0, n_raw_surf, 1)
 	fn.add_connection(n_ridge_t, 0, n_raw_surf, 2)
 	fn.add_connection(n_bld_t, 0, n_raw_surf, 3)
-	fn.add_connection(n_terr, 0, n_raw_surf, 4)
-	fn.add_connection(n_det_t, 0, n_raw_surf, 5)
+	fn.add_connection(n_det_t, 0, n_raw_surf, 4)
 
-	# Smooth rational soft-cap prevents extreme Stage III/IV relief stacking from folding back into pinched overhang slots
+	# Smooth rational soft-cap (76m ceiling keeps tall wide peaks grand with zero vertical spikes!)
 	var n_surf_d: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1680, 15))
-	fn.set_node_param(n_surf_d, 0, "1.0 + abs(rs) / 48.0")
+	fn.set_node_param(n_surf_d, 0, "1.0 + abs(rs) / 76.0")
 	fn.set_expression_node_inputs(n_surf_d, PackedStringArray(["rs"]))
 	fn.add_connection(n_raw_surf, 0, n_surf_d, 0)
 
@@ -767,47 +665,13 @@ func build_voxel_generator_graph(voxel_scale: float = 1.0) -> VoxelGeneratorGrap
 	fn.add_connection(n_raw_surf, 0, n_surf, 0)
 	fn.add_connection(n_surf_d, 0, n_surf, 1)
 
-	var n_pv: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1340, 490))
-	fn.set_node_param(n_pv, 0, "(%.4f + ta * 3.2) * max(0.0, 1.0 - sqrt(db * db + 16.0) / 28.0) * ip" % p_bed)
-	fn.set_expression_node_inputs(n_pv, PackedStringArray(["ta", "db", "ip"]))
-	fn.add_connection(n_ta, 0, n_pv, 0)
-	fn.add_connection(n_base, 0, n_pv, 1)
-	fn.add_connection(n_pass, 0, n_pv, 2)
-
-	# Cliff-masked C1-smooth cave cavities (eliminates sharp single-voxel sinkhole pits in flat open snowfields!)
-	var n_cex: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1180, 560))
-	fn.set_node_param(n_cex, 0, "max(0.0, c - %.4f)" % cave_thresh)
-	fn.set_expression_node_inputs(n_cex, PackedStringArray(["c"]))
-	fn.add_connection(n_c, 0, n_cex, 0)
-
-	var n_cden: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1290, 620))
-	fn.set_node_param(n_cden, 0, "cex + 0.08")
-	fn.set_expression_node_inputs(n_cden, PackedStringArray(["cex"]))
-	fn.add_connection(n_cex, 0, n_cden, 0)
-
-	var n_cv: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1430, 560))
-	fn.set_node_param(n_cv, 0, "(1.0 - tc * 0.35) * max(0.0, 1.0 - sqrt(db * db + 16.0) / 26.0) * %.4f * cex * cex / cden * tb * cm" % (cave_amp * 1.35))
-	fn.set_expression_node_inputs(n_cv, PackedStringArray(["tc", "db", "cex", "cden", "tb", "cm"]))
-	fn.add_connection(n_tc, 0, n_cv, 0)
-	fn.add_connection(n_base, 0, n_cv, 1)
-	fn.add_connection(n_cex, 0, n_cv, 2)
-	fn.add_connection(n_cden, 0, n_cv, 3)
-	fn.add_connection(n_tb, 0, n_cv, 4)
-	fn.add_connection(n_cliff, 0, n_cv, 5)
-
-	var n_pass_cave: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1620, 520))
-	fn.set_node_param(n_pass_cave, 0, "pv + cv")
-	fn.set_expression_node_inputs(n_pass_cave, PackedStringArray(["pv", "cv"]))
-	fn.add_connection(n_pv, 0, n_pass_cave, 0)
-	fn.add_connection(n_cv, 0, n_pass_cave, 1)
-
-	# Optional winding canyons in Stage II+ (domain-warped!)
+	# Optional winding canyons in Stage II+ (off by default at canyon_strength = 0.0)
 	var n_cn_val: int = -1
 	if canyon_strength > 0.01:
 		var n_cn_noise: int = fn.create_node(VoxelGraphFunction.NODE_FAST_NOISE_2D, Vector2(660, -380))
 		fn.set_node_param(n_cn_noise, 0, noise_canyon)
 		fn.add_connection(n_px, 0, n_cn_noise, 0)
-		fn.add_connection(n_py, 0, n_cn_noise, 1)
+		fn.add_connection(n_pz, 0, n_cn_noise, 1)
 
 		var cw_in: float = 0.036 * canyon_width
 		var cw_fade: float = maxf(0.02, 0.065 * canyon_width)
@@ -826,20 +690,18 @@ func build_voxel_generator_graph(voxel_scale: float = 1.0) -> VoxelGeneratorGrap
 
 	var n_final: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(1860, 140))
 	if canyon_strength > 0.01:
-		fn.set_node_param(n_final, 0, "surf * calm + pc + can + db")
-		fn.set_expression_node_inputs(n_final, PackedStringArray(["surf", "calm", "pc", "can", "db"]))
+		fn.set_node_param(n_final, 0, "surf * calm + can + db")
+		fn.set_expression_node_inputs(n_final, PackedStringArray(["surf", "calm", "can", "db"]))
 		fn.add_connection(n_surf, 0, n_final, 0)
 		fn.add_connection(n_calm, 0, n_final, 1)
-		fn.add_connection(n_pass_cave, 0, n_final, 2)
-		fn.add_connection(n_cn_val, 0, n_final, 3)
-		fn.add_connection(n_base, 0, n_final, 4)
-	else:
-		fn.set_node_param(n_final, 0, "surf * calm + pc + db")
-		fn.set_expression_node_inputs(n_final, PackedStringArray(["surf", "calm", "pc", "db"]))
-		fn.add_connection(n_surf, 0, n_final, 0)
-		fn.add_connection(n_calm, 0, n_final, 1)
-		fn.add_connection(n_pass_cave, 0, n_final, 2)
+		fn.add_connection(n_cn_val, 0, n_final, 2)
 		fn.add_connection(n_base, 0, n_final, 3)
+	else:
+		fn.set_node_param(n_final, 0, "surf * calm + db")
+		fn.set_expression_node_inputs(n_final, PackedStringArray(["surf", "calm", "db"]))
+		fn.add_connection(n_surf, 0, n_final, 0)
+		fn.add_connection(n_calm, 0, n_final, 1)
+		fn.add_connection(n_base, 0, n_final, 2)
 	# Scale SDF by 0.04/voxel_scale so even vertical 80-deg canyon walls stay strictly inside (-1, +1)
 	# with zero VoxelBuffer saturation/clamping (eliminates 90-degree voxel staircases completely!)
 	var n_scaled_out: int = fn.create_node(VoxelGraphFunction.NODE_EXPRESSION, Vector2(2060, 140))
@@ -910,9 +772,9 @@ func compute_base_y(z: float) -> float:
 
 
 # Exact GDScript mirror in WORLD METERS calling the IDENTICAL native C++ ZN_FastNoiseLite instances.
-# Matches VoxelLodTerrain visual & physics surface to floating-point precision across all altitudes!
+# Matches VoxelGeneratorGraph visual & physics surface bit-for-bit across all altitudes!
 func eval_sdf(x: float, y: float, z: float) -> float:
-	var t2: float = AscentMath.smoothstep_val(bounds.II - 18.0, bounds.II + 36.0, y)
+	var t2: float = AscentMath.smoothstep_val(bounds.II - 5.0, bounds.II + 95.0, y)
 	var t3: float = AscentMath.smoothstep_val(bounds.III - 24.0, bounds.III + 48.0, y)
 	var t4: float = AscentMath.smoothstep_val(bounds.IV - 28.0, bounds.IV + 56.0, y)
 
@@ -921,103 +783,87 @@ func eval_sdf(x: float, y: float, z: float) -> float:
 	var db: float = (z - bz) / sqrt(1.0 + s_loc * s_loc)
 
 	var calm: float = clampf((sqrt(x * x + (z - _spawn_z) * (z - _spawn_z)) - 14.0) / 28.0, 0.0, 1.0)
-	var m: float = noise_macro.get_noise_2d(x, y)
-	var d: float = noise_detail.get_noise_2d(x, y)
+	var m: float = noise_macro.get_noise_2d(x, z)
+	var d: float = noise_detail.get_noise_2d(x, z)
 
 	var rg: float = 0.0
 	var zn: float = 0.0
-	var p_n: float = 1.0
 	var st: float = 0.0
 	var bld: float = 0.0
 	var r: float = 0.0
 	var px: float = x
-	var py: float = y
+	var pz: float = z
 	if t2 > 0.0001:
-		var wx_n: float = noise_warp_x.get_noise_2d(x, y)
-		var wy_n: float = noise_warp_y.get_noise_2d(x, y)
-		px = x + wx_n * (40.0 * warp_strength)
-		py = y + wy_n * (32.0 * warp_strength)
-		var reg_n: float = noise_region.get_noise_2d(x, y)
-		var gentle_floor: float = 0.85 if (steepness <= 0.85 and cliff_coverage <= 0.80) else 0.0
-		rg = maxf(gentle_floor, clampf((reg_n + (0.06 - 0.28 * biome_balance)) / 0.42, 0.0, 1.0))
-		zn = noise_zone.get_noise_2d(px, py)
-		p_n = noise_pass.get_noise_2d(px, py)
-		st = noise_style.get_noise_2d(px, py)
-		bld = noise_boulder.get_noise_2d(px, py)
-		r = noise_ridge.get_noise_2d(px + py * 0.38, py - px * 0.30)
+		var wx_n: float = noise_warp_x.get_noise_2d(x, z)
+		var wz_n: float = noise_warp_y.get_noise_2d(x, z)
+		px = x + wx_n * (32.0 * warp_strength)
+		pz = z + wz_n * (32.0 * warp_strength)
+		var reg_n: float = noise_region.get_noise_2d(x, z)
+		var gentle_floor: float = 0.80 if (steepness <= 0.85 and cliff_coverage <= 0.80) else 0.0
+		var rg_off: float = 0.06 - 0.28 * biome_balance + 0.16 * (pass_width - 1.0)
+		var rg_lin: float = maxf(gentle_floor, clampf((reg_n + rg_off) / 0.44, 0.0, 1.0))
+		rg = rg_lin * rg_lin * (3.0 - 2.0 * rg_lin)
+		zn = noise_zone.get_noise_2d(px, pz)
+		st = noise_style.get_noise_2d(px, pz)
+		bld = noise_boulder.get_noise_2d(px, pz)
+		r = noise_ridge.get_noise_2d(px + pz * 0.42, pz - px * 0.35)
 
-	var c: float = noise_cave.get_noise_3d(x, y, z) if (t3 > 0.0001 and cave_frequency > 0.01) else 0.0
-
-	var pw_base: float = 0.048 * pass_width
-	var pw_fade: float = maxf(0.035, 0.175 * pass_width)
-	var rg_pw: float = 1.0 + 0.75 * rg
-	var corr_raw: float = 1.0 - clampf((absf(p_n) - pw_base * rg_pw) / (pw_fade * rg_pw), 0.0, 1.0)
-	var corridor: float = corr_raw * corr_raw * (3.0 - 2.0 * corr_raw)
-	var bench: float = rg * (1.0 - clampf((zn + 0.02) / 0.30, 0.0, 1.0)) * 0.78
-	var cb: float = corridor - bench
-	var ip: float = clampf((corridor + bench + sqrt(cb * cb + 0.04)) * 0.5, 0.0, 1.0) * t2
-
-	var cov_shift: float = 0.18 * (cliff_coverage - 1.0)
-	var flat_damp: float = clampf(0.74 * pass_flatness, 0.0, 0.90)
-	var cm_raw: float = clampf((zn - (0.04 - cov_shift - 0.16 * biome_balance + 0.20 * rg - t3 * 0.07 - t4 * 0.06)) / 0.52, 0.0, 1.0)
-	var cm: float = cm_raw * cm_raw * (3.0 - 2.0 * cm_raw) * (1.0 - ip * flat_damp) * t2 * calm
+	var cov_shift: float = 0.20 * (cliff_coverage - 1.0)
+	var zn_base: float = -0.02 - cov_shift - 0.14 * biome_balance
+	var cm_raw: float = clampf((zn - (zn_base + 0.22 * rg - t3 * 0.07 - t4 * 0.07)) / 0.72, 0.0, 1.0)
+	var cm: float = cm_raw * cm_raw * (3.0 - 2.0 * cm_raw) * t2 * calm
 
 	var sc: float = stage_contrast
 	var hh: float = hill_height
 	var cr: float = cliff_relief
 	var rs: float = ridge_sharpness
-	var ts: float = terrace_strength
 	var sr: float = surface_roughness
 	var bh: float = bastion_height
 	var bs: float = boulder_strength
-	var p_damp: float = clampf(0.74 * pass_flatness, 0.0, 0.94)
-	var p_damp_bld: float = clampf(0.65 * pass_flatness, 0.0, 0.92)
-	var p_bed: float = 4.4 * pass_flatness
-	var cave_thresh: float = clampf(0.64 - cave_frequency * 0.07, 0.38, 0.74)
-	var cave_amp: float = 13.5 * clampf(cave_frequency, 0.0, 2.2)
+	var rg_damp_m: float = clampf(0.68 * pass_flatness, 0.0, 0.82)
+	var rg_damp_b: float = clampf(0.68 * pass_flatness, 0.0, 0.84)
+	var rg_damp_c2: float = clampf(0.90 * pass_flatness, 0.0, 0.96)
+	var rg_damp_c3: float = clampf(0.76 * pass_flatness, 0.0, 0.88)
+	var rg_damp_c4: float = clampf(0.62 * pass_flatness, 0.0, 0.78)
 
 	var w1: float = 1.0 - t2
 	var w2: float = t2 * (1.0 - t3)
 	var w3: float = t3 * (1.0 - t4)
 	var w4: float = t4
 
-	var pi: float = 0.60 + 0.85 * clampf((st + 0.42) / 0.84, 0.0, 1.0)
-	var bld_pos: float = clampf((bld + 0.30) / 0.85, 0.0, 1.0)
-	var r_pos: float = clampf((0.74 - sqrt(r * r + 0.08)) / 0.56, 0.0, 1.0)
-	var raw_bast: float = cm * (1.0 - 0.45 * rg) * pi * (
-		w2 * (12.5 * cr * bh) * (0.45 + 0.72 * bld_pos + 0.30 * clampf((st + 0.35) / 0.70, 0.0, 1.0))
-		+ w3 * (15.0 * cr * sc * bh) * (0.42 + 0.80 * r_pos + 0.28 * bld_pos)
-		+ w4 * (14.5 * cr * sc * bh) * (0.48 + 0.56 * r_pos + 0.36 * bld_pos + 0.28 * sqrt(st * st + 0.06))
-	)
-	var bast: float = raw_bast / (1.0 + absf(raw_bast) / 20.0)
+	var bp: float = clampf((bld + 0.40) / 0.90, 0.0, 1.0)
+	var rp: float = clampf((0.74 - sqrt(r * r + 0.14)) / 0.56, 0.0, 1.0)
+	var pi: float = 0.62 + 0.72 * clampf((st + 0.40) / 0.80, 0.0, 1.0)
+	var cd: float = 1.0 - (w2 * rg_damp_c2 + w3 * rg_damp_c3 + w4 * rg_damp_c4) * rg
 
-	var terr: float = (
-		w1 * sin(0.11 * y + m * 2.0) * (0.20 * ts)
-		+ w2 * sin(0.11 * y + m * 2.4 + bld * 1.8 + st * 1.4) * (2.15 * ts) * cm * (1.0 - 0.50 * rg)
-		+ w3 * sin(0.08 * y + m * 2.0 + r * 1.4) * (0.95 * ts) * cm
-		+ w4 * sin(0.075 * y + m * 1.8 + st * 1.2) * (1.85 * ts * sc) * cm
-	)
+	var bsa: float = (0.58 + 0.42 * bp) * (18.5 * cr * bh) * w2
+	var bsb: float = (0.50 + 0.50 * rp) * (23.0 * cr * sc * bh) * w3
+	var bsc: float = (0.48 + 0.34 * rp + 0.22 * bp) * (27.0 * cr * sc * bh) * w4
+	var bast: float = (bsa + bsb + bsc) * cd * cm * pi
 
-	var macro_term: float = (1.0 - ip * p_damp) * (w1 * (4.8 * hh) + w2 * (16.5 * hh) + w3 * (21.0 * hh * sc) + w4 * (22.0 * hh * sc)) * m
-	var ridge_term: float = (1.0 - ip * p_damp) * (1.0 - 0.66 * rg) * (w2 * (6.5 * rs) + w3 * (15.5 * rs * sc) + w4 * (15.0 * rs * sc)) * r_pos * (0.28 + cm * 0.72)
-	var boulder_term: float = (1.0 - ip * p_damp_bld) * (1.0 - 0.48 * rg) * (w2 * (3.4 * cr * bs) + w3 * (1.9 * cr * bs) + w4 * (2.4 * cr * sc * bs)) * bld * (0.35 + cm * 0.65)
-	var detail_term: float = (w1 * (0.65 * sr) + w2 * (1.05 * sr) + w3 * (0.75 * sr) + w4 * (0.90 * sr)) * d * (0.45 + cm * 0.55) * (1.0 - 0.30 * rg * t2)
+	var ma: float = w1 * (5.8 * hh) + w2 * (31.0 * hh) + w3 * (36.0 * hh * sc) + w4 * (40.0 * hh * sc)
+	var macro_term: float = (1.0 - rg_damp_m * rg * t2) * (0.72 + 0.36 * pi * t2) * ma * m
 
-	var pass_carve: float = (p_bed + t2 * 3.2) * ip * maxf(0.0, 1.0 - sqrt(db * db + 16.0) / 28.0)
-	var cex: float = maxf(0.0, c - cave_thresh)
-	var cave_term: float = (1.0 - t4 * 0.35) * maxf(0.0, 1.0 - sqrt(db * db + 16.0) / 26.0) * (cave_amp * 1.35) * (cex * cex / (cex + 0.08)) * t3 * cm
+	var ra: float = w2 * (16.5 * rs) + w3 * (22.5 * rs * sc) + w4 * (26.5 * rs * sc)
+	var ridge_term: float = (0.35 + 0.65 * cm) * cd * ra * rp
+
+	var ba: float = w2 * (5.2 * cr * bs) + w3 * (6.8 * cr * bs) + w4 * (7.8 * cr * sc * bs)
+	var boulder_term: float = (1.0 - rg_damp_b * rg) * (0.45 + 0.55 * cm) * ba * bld
+
+	var da: float = w1 * (1.10 * sr) + w2 * (1.25 * sr) + w3 * (1.60 * sr) + w4 * (1.85 * sr)
+	var detail_term: float = da * d
 
 	var canyon_term: float = 0.0
 	if canyon_strength > 0.01 and t2 > 0.0001:
-		var cn: float = noise_canyon.get_noise_2d(px, py)
+		var cn: float = noise_canyon.get_noise_2d(px, pz)
 		var cw_in: float = 0.036 * canyon_width
 		var cw_fade: float = maxf(0.02, 0.065 * canyon_width)
 		var c_mask: float = 1.0 - clampf((absf(cn) - cw_in) / cw_fade, 0.0, 1.0)
 		canyon_term = c_mask * (1.0 - t4 * 0.65) * (19.0 * canyon_strength) * t2 * maxf(0.0, 1.0 - sqrt(db * db + 16.0) / 36.0)
 
-	var raw_surf: float = macro_term - bast - ridge_term - boulder_term + terr + detail_term
-	var surf: float = raw_surf / (1.0 + absf(raw_surf) / 48.0)
-	return surf * calm + pass_carve + cave_term + canyon_term + db
+	var raw_surf: float = macro_term - bast - ridge_term - boulder_term + detail_term
+	var surf: float = raw_surf / (1.0 + absf(raw_surf) / 76.0)
+	return surf * calm + canyon_term + db
 
 
 func eval_normal(x: float, y: float, z: float, eps: float = 0.65) -> Vector3:
@@ -1030,7 +876,7 @@ func eval_normal(x: float, y: float, z: float, eps: float = 0.65) -> Vector3:
 
 # Live terrain property readout for the F4 Terrain Diagnostic Inspector HUD
 func eval_debug_info(x: float, y: float, z: float) -> Dictionary:
-	var t2: float = AscentMath.smoothstep_val(bounds.II - 18.0, bounds.II + 36.0, y)
+	var t2: float = AscentMath.smoothstep_val(bounds.II - 5.0, bounds.II + 95.0, y)
 	var t3: float = AscentMath.smoothstep_val(bounds.III - 24.0, bounds.III + 48.0, y)
 	var t4: float = AscentMath.smoothstep_val(bounds.IV - 28.0, bounds.IV + 56.0, y)
 	var bz: float = compute_base_z_core(y)
@@ -1039,32 +885,21 @@ func eval_debug_info(x: float, y: float, z: float) -> Dictionary:
 	var calm: float = clampf((sqrt(x * x + (z - _spawn_z) * (z - _spawn_z)) - 14.0) / 28.0, 0.0, 1.0)
 	var rg: float = 0.0
 	var zn: float = 0.0
-	var p_n: float = 1.0
 	if t2 > 0.0001:
-		var wx_n: float = noise_warp_x.get_noise_2d(x, y)
-		var wy_n: float = noise_warp_y.get_noise_2d(x, y)
-		var px: float = x + wx_n * (40.0 * warp_strength)
-		var py: float = y + wy_n * (32.0 * warp_strength)
-		var reg_n: float = noise_region.get_noise_2d(x, y)
-		var gentle_floor: float = 0.85 if (steepness <= 0.85 and cliff_coverage <= 0.80) else 0.0
-		rg = maxf(gentle_floor, clampf((reg_n + (0.06 - 0.28 * biome_balance)) / 0.42, 0.0, 1.0))
-		zn = noise_zone.get_noise_2d(px, py)
-		p_n = noise_pass.get_noise_2d(px, py)
-	var pw_base: float = 0.048 * pass_width
-	var pw_fade: float = maxf(0.035, 0.175 * pass_width)
-	var rg_pw: float = 1.0 + 0.75 * rg
-	var corr_raw: float = 1.0 - clampf((absf(p_n) - pw_base * rg_pw) / (pw_fade * rg_pw), 0.0, 1.0)
-	var corridor: float = corr_raw * corr_raw * (3.0 - 2.0 * corr_raw)
-	var bench: float = rg * (1.0 - clampf((zn + 0.02) / 0.30, 0.0, 1.0)) * 0.78
-	var cb: float = corridor - bench
-	var ip: float = clampf((corridor + bench + sqrt(cb * cb + 0.04)) * 0.5, 0.0, 1.0) * t2
-	var cov_shift: float = 0.18 * (cliff_coverage - 1.0)
-	var flat_damp: float = clampf(0.74 * pass_flatness, 0.0, 0.90)
-	var cm_raw: float = clampf((zn - (0.04 - cov_shift - 0.16 * biome_balance + 0.20 * rg - t3 * 0.07 - t4 * 0.06)) / 0.52, 0.0, 1.0)
-	var cm: float = cm_raw * cm_raw * (3.0 - 2.0 * cm_raw) * (1.0 - ip * flat_damp) * t2 * calm
-	var c_val: float = noise_cave.get_noise_3d(x, y, z) if (t3 > 0.0001 and cave_frequency > 0.01) else 0.0
-	var cave_thresh: float = clampf(0.64 - cave_frequency * 0.07, 0.38, 0.74)
-	var cave_ex: float = maxf(0.0, c_val - cave_thresh)
+		var wx_n: float = noise_warp_x.get_noise_2d(x, z)
+		var wz_n: float = noise_warp_y.get_noise_2d(x, z)
+		var px: float = x + wx_n * (32.0 * warp_strength)
+		var pz: float = z + wz_n * (32.0 * warp_strength)
+		var reg_n: float = noise_region.get_noise_2d(x, z)
+		var gentle_floor: float = 0.80 if (steepness <= 0.85 and cliff_coverage <= 0.80) else 0.0
+		var rg_off: float = 0.06 - 0.28 * biome_balance + 0.16 * (pass_width - 1.0)
+		var rg_lin: float = maxf(gentle_floor, clampf((reg_n + rg_off) / 0.44, 0.0, 1.0))
+		rg = rg_lin * rg_lin * (3.0 - 2.0 * rg_lin)
+		zn = noise_zone.get_noise_2d(px, pz)
+	var cov_shift: float = 0.20 * (cliff_coverage - 1.0)
+	var zn_base: float = -0.02 - cov_shift - 0.14 * biome_balance
+	var cm_raw: float = clampf((zn - (zn_base + 0.22 * rg - t3 * 0.07 - t4 * 0.07)) / 0.72, 0.0, 1.0)
+	var cm: float = cm_raw * cm_raw * (3.0 - 2.0 * cm_raw) * t2 * calm
 	var sdf_val: float = eval_sdf(x, y, z)
 	var n: Vector3 = eval_normal(x, y, z, 0.65)
 	var slope_deg: float = rad_to_deg(acos(clampf(n.y, -1.0, 1.0)))
@@ -1082,9 +917,9 @@ func eval_debug_info(x: float, y: float, z: float) -> Dictionary:
 		"slope_deg": slope_deg,
 		"overhang": n.y < 0.08,
 		"cm": cm,
-		"ip": ip,
+		"ip": rg * t2,
 		"rg": rg,
-		"cave": cave_ex,
+		"cave": 0.0,
 		"stage": stage_num,
 	}
 

@@ -104,11 +104,30 @@ float fog_noise2d(vec2 p) {
 	);
 }
 
-// Shared deterministic organic treeline warp (1:1 identical with AscentWorldFeatures in world_features.gd)
-float stage1_treeline_warp(vec2 xz) {
-	float n1 = fog_noise2d(xz * 0.0052 + vec2(3.1, -1.7)) - 0.5;
-	float n2 = fog_noise2d(xz * 0.0135 + vec2(-6.4, 4.9)) - 0.5;
-	return n1 * 64.0 + n2 * 24.0;
+// 3-octave rotated FBM for crisp organic biome edge breakup (no circles or splatters)
+float s1_fbm(vec2 p) {
+	float v = 0.0;
+	float amp = 0.54;
+	v += fog_noise2d(p) * amp;
+	p = vec2(p.x * 1.62 - p.y * 1.22, p.x * 1.22 + p.y * 1.62) + vec2(17.3, -11.9);
+	amp *= 0.50;
+	v += fog_noise2d(p) * amp;
+	p = vec2(p.x * 1.62 - p.y * 1.22, p.x * 1.22 + p.y * 1.62) + vec2(-9.7, 23.1);
+	amp *= 0.50;
+	v += fog_noise2d(p) * amp;
+	return v / 0.945;
+}
+
+// Shared precision-safe macro treeline limit (1:1 identical between 32-bit GLSL & 64-bit GDScript!)
+// Stays >= stage2_y so Stage II rock never bleeds inside Stage I, while rising organically along foothill valleys.
+float stage1_treeline_limit(vec2 xz, float stage2_y) {
+	float wx = xz.x + sin(xz.y * 0.0085 + 1.1) * 26.0;
+	float wz = xz.y + cos(xz.x * 0.0080 - 0.7) * 26.0;
+	float w1 = sin(wx * 0.013 + wz * 0.007 + 0.6) * 0.5 + 0.5;
+	float w2 = cos(wx * 0.011 - wz * 0.017 + 2.0) * 0.5 + 0.5;
+	float w3 = sin(wx * 0.025 + wz * 0.021 - 1.3) * 0.5 + 0.5;
+	float blend = w1 * 0.48 + w2 * 0.34 + w3 * 0.18;
+	return stage2_y + smoothstep(0.18, 0.86, blend) * 34.0;
 }
 
 // Shared deterministic Stage I winding alpine dirt trails (returns vec2(trail_weight, rut_weight))
@@ -143,34 +162,6 @@ vec2 stage1_trail_metrics(vec3 wp, float stage2_y) {
 	float trail_w = (1.0 - smoothstep(0.68, 1.20, d_eff)) * elev_mask;
 	float rut_band = exp(-pow((d_min - 0.44) / 0.16, 2.0)) * trail_w;
 	return vec2(trail_w, rut_band);
-}
-
-// Shared deterministic ground patch under stray conifers growing slightly past the treeline
-vec2 stage1_stray_tree_patch(vec2 xz, float soil_y, float stage2_y) {
-	if (soil_y <= stage2_y + 6.0 || soil_y >= stage2_y + 64.0) {
-		return vec2(0.0);
-	}
-	float cell = 28.0;
-	vec2 cid = floor(xz / cell);
-	float h_exist = fog_hash21(cid + vec2(19.3, -7.1));
-	if (h_exist <= 0.68) {
-		return vec2(0.0);
-	}
-	vec2 center_xz = (cid + vec2(
-		0.34 + 0.32 * fog_hash21(cid + vec2(-3.7, 14.2)),
-		0.34 + 0.32 * fog_hash21(cid + vec2(27.9, -11.4))
-	)) * cell;
-	float rad = 6.2 + 2.2 * fog_hash21(cid + vec2(5.5, 8.3));
-	float dist_c = length(xz - center_xz);
-	if (dist_c > rad + 1.6) {
-		return vec2(0.0);
-	}
-	float edge_n = (fog_noise2d(xz * 0.22 + vec2(4.1, -9.3)) - 0.5) * 2.2;
-	float d_j = dist_c + edge_n;
-	float band_fade = smoothstep(stage2_y + 8.0, stage2_y + 16.0, soil_y) * (1.0 - smoothstep(stage2_y + 52.0, stage2_y + 62.0, soil_y));
-	float earth_p = (1.0 - smoothstep(rad * 0.45, rad, d_j)) * band_fade;
-	float moss_p = (1.0 - smoothstep(rad * 0.20, rad * 0.64, d_j)) * band_fade;
-	return vec2(earth_p, moss_p);
 }
 
 void vertex() {
@@ -254,37 +245,53 @@ void fragment() {
 
 	vec3 steep_rock = mix(mix(s2_steep, s3_steep, s3_w), s4_steep, s4_w);
 	vec3 scree_rock = mix(mix(s2_scree, s3_scree, s3_w), s4_scree, s4_w);
-	vec3 col = mix(steep_rock, scree_rock, flat_f);
+	// Let darker stratified granite cliff faces emerge clearly on steep 38-55 deg Stage II climbing slopes
+	float rock_flat_f = mix(smoothstep(0.56, 0.84, ny), flat_f, s3_w);
+	vec3 col = mix(steep_rock, scree_rock, rock_flat_f);
 	float green_dom = 0.0;
 	float earth_dom = 0.0;
 	float trail_dom = 0.0;
 
-	// STAGE I: Multi-tone Cold Northern Alpine Meadow (1:1 synced with grass_wind.gdshader),
-	// winding dirt trails, distinct organic brown-earth treeline belt & stray-tree root patches
-	if (cp.y < g_stage2_y + 115.0) {
-		float soil_warp = stage1_treeline_warp(cp.xz);
-		float soil_y = cp.y + soil_warp + (grain_n - 0.5) * 6.0;
-		float walk_slope = smoothstep(0.42, 0.74, ny);
-		float earth_slope = smoothstep(0.32, 0.66, ny);
+	// STAGE I: Preserved v0.66 alpine meadow & winding dirt trails + long, organic Stage I -> II transition
+	// (gradual green -> golden-heather -> warm brown earth -> weathered scree -> alpine granite; zero trees on stone!)
+	if (cp.y < g_stage2_y + 170.0) {
+		float tl_limit = stage1_treeline_limit(cp.xz, g_stage2_y);
+		float fbm_edge = s1_fbm(cp.xz * 0.024 + vec2(4.1, -7.3));
+		float fbm_detail = s1_fbm(cp.xz * 0.068 + vec2(-8.3, 5.9));
+		float edge_jit = (fbm_edge - 0.5) * 18.0 + (fbm_detail - 0.5) * 6.5;
 
-		// 1) Distinct warm alpine brown earth / humic soil transition belt between Stage I meadow & Stage II rock
-		float earth_zone = 1.0 - smoothstep(g_stage2_y + 8.0, g_stage2_y + 32.0, soil_y);
+		// Slope-driven geological treeline: flat benches & valleys carry turf/soil higher while steep rock ribs emerge first
+		float eff_y = cp.y - (ny - 0.80) * 62.0;
+		float above_tl = eff_y - tl_limit + edge_jit;
+
+		float core_s1 = 1.0 - smoothstep(g_stage2_y - 20.0, g_stage2_y - 2.0, cp.y);
+		float walk_slope = smoothstep(0.42, 0.70, ny);
+		float earth_slope = smoothstep(0.28, 0.62, ny);
+
+		// 0) Subtle warm-dusty foothill patina on lower Stage II stone shelves so brown earth dissolves imperceptibly into granite
+		float foothill_warm = (1.0 - smoothstep(g_stage2_y + 18.0, g_stage2_y + 150.0, cp.y + (fbm_edge - 0.5) * 28.0))
+			* smoothstep(0.40, 0.80, ny) * (1.0 - core_s1);
+		vec3 foothill_patina = mix(vec3(0.186, 0.172, 0.152), vec3(0.168, 0.166, 0.140), fbm_detail);
+		col = mix(col, foothill_patina, foothill_warm * 0.52);
+
+		// 1) Long, layered alpine brown-earth -> dusty-tawny -> weathered-scree transition belt connected seamlessly to Stage I
+		float earth_zone = max(1.0 - smoothstep(4.0, 58.0, above_tl + (fbm_edge - 0.5) * 12.0), core_s1);
 		float earth_w = earth_zone * earth_slope;
-		vec3 humic_brown = vec3(0.168, 0.118, 0.078) + vec3(0.028, 0.022, 0.015) * patch_n;
-		vec3 warm_loam = vec3(0.246, 0.184, 0.128) + vec3(0.026, 0.020, 0.014) * grain_n;
-		float loam_var = fog_noise2d(cp.xz * 0.026 + vec2(-5.2, 8.4));
+		vec3 humic_brown = vec3(0.145, 0.108, 0.076) + vec3(0.024, 0.019, 0.014) * patch_n;
+		vec3 warm_loam = vec3(0.205, 0.158, 0.114) + vec3(0.024, 0.018, 0.013) * grain_n;
+		vec3 dry_tawny = vec3(0.194, 0.162, 0.130) + vec3(0.022, 0.018, 0.015) * patch_n;
+		vec3 weathered_scree = vec3(0.182, 0.172, 0.160) + vec3(0.022, 0.020, 0.016) * fbm_detail;
+		float loam_var = s1_fbm(cp.xz * 0.026 + vec2(-5.2, 8.4));
 		vec3 alpine_earth = mix(humic_brown, warm_loam, smoothstep(0.26, 0.76, loam_var));
-
-		// Stray high-treeline tree patches (natural brown pine-needle soil + mossy tuft ring around trees past treeline)
-		vec2 stray_pm = stage1_stray_tree_patch(cp.xz, soil_y, g_stage2_y);
-		float stray_earth = stray_pm.x * earth_slope;
-		float stray_moss = stray_pm.y * walk_slope;
-		earth_w = max(earth_w, stray_earth * 0.92);
+		float tawny_t = smoothstep(-2.0, 26.0, above_tl) * (1.0 - core_s1 * 0.90);
+		float scree_edge = smoothstep(14.0, 52.0, above_tl) * (1.0 - core_s1 * 0.92);
+		alpine_earth = mix(alpine_earth, dry_tawny, tawny_t * 0.62);
+		alpine_earth = mix(alpine_earth, weathered_scree, scree_edge * 0.78);
 		col = mix(col, alpine_earth, earth_w * 0.94);
 
-		// 2) Multi-tone Cold Northern Alpine Meadow (exact same 4 sweeping XZ zones as grass_wind.gdshader)
-		float grass_zone = 1.0 - smoothstep(g_stage2_y - 26.0, g_stage2_y + 4.0, soil_y);
-		float grass_w = max(grass_zone * walk_slope, stray_moss * 0.78);
+		// 2) Stage I Alpine Meadow (preserved v0.66 palette + long gradual subalpine olive/russet fade into brown earth)
+		float grass_zone = max(1.0 - smoothstep(-16.0, 18.0, above_tl + (fbm_edge - 0.5) * 9.0), core_s1);
+		float grass_w = grass_zone * walk_slope;
 		if (grass_w > 0.005) {
 			float spot_gold = smoothstep(0.42, 0.80, fog_noise2d(cp.xz * 0.014 + vec2(4.2, -7.1)));
 			float spot_lime = smoothstep(0.32, 0.74, fog_noise2d(cp.xz * 0.018 + vec2(-9.5, 3.8)));
@@ -297,21 +304,26 @@ void fragment() {
 			vec3 frosted_sedge = vec3(0.178, 0.204, 0.126);
 			vec3 alpine_heather = vec3(0.164, 0.116, 0.090);
 
-			vec3 meadow_col = mix(deep_spruce, alpine_sage, spot_sage * 0.76);
-			meadow_col = mix(meadow_col, mountain_moss, spot_lime * 0.68);
-			meadow_col = mix(meadow_col, frosted_sedge, spot_gold * 0.72);
-			meadow_col = mix(meadow_col, alpine_heather, spot_russet * 0.58);
+			vec3 meadow_col = mix(deep_spruce, alpine_sage, spot_sage * 0.70);
+			meadow_col = mix(meadow_col, mountain_moss, spot_lime * 0.66);
+			meadow_col = mix(meadow_col, frosted_sedge, spot_gold * 0.68);
+			meadow_col = mix(meadow_col, alpine_heather, spot_russet * 0.52);
 			meadow_col = meadow_col * 0.94 + (grain_n - 0.5) * 0.016;
 
-			// Bare pine-duff & warm forest earth clearings breaking up continuous grass
-			float clearing_n = fog_noise2d(cp.xz * 0.016 + vec2(-11.4, 8.9));
-			float clearing_w = smoothstep(0.64, 0.82, clearing_n) * (1.0 - smoothstep(g_stage2_y - 20.0, g_stage2_y + 4.0, soil_y));
+			// Gradual subalpine shift toward olive-sedge & warm russet-heather across the upper treeline belt
+			float subalpine_t = smoothstep(-24.0, 14.0, above_tl) * (1.0 - core_s1);
+			vec3 subalpine_turf = mix(frosted_sedge * 0.88, alpine_heather, 0.36 + 0.44 * fbm_detail);
+			meadow_col = mix(meadow_col, subalpine_turf, subalpine_t * 0.72);
+
+			// Soft organic pine-duff & warm forest earth clearings (FBM-feathered so edges stay natural)
+			float clearing_n = s1_fbm(cp.xz * 0.017 + vec2(-11.4, 8.9));
+			float clearing_w = smoothstep(0.62, 0.82, clearing_n) * core_s1;
 			vec3 duff_earth = mix(humic_brown, warm_loam, 0.35);
-			meadow_col = mix(meadow_col, duff_earth, clearing_w * 0.86);
+			meadow_col = mix(meadow_col, duff_earth, clearing_w * 0.78);
 
 			col = mix(col, meadow_col, grass_w);
-			green_dom = grass_w * (1.0 - clearing_w * 0.85);
-			earth_dom = max(earth_w * (1.0 - grass_w), clearing_w * grass_w);
+			green_dom = grass_w * (1.0 - clearing_w * 0.80) * (1.0 - subalpine_t * 0.55);
+			earth_dom = max(earth_w * (1.0 - grass_w), max(clearing_w * grass_w, grass_w * subalpine_t * 0.55));
 		} else {
 			earth_dom = earth_w;
 		}

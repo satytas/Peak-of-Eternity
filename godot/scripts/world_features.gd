@@ -981,11 +981,15 @@ static func _shader_noise2d(px: float, py: float) -> float:
 	return lerpf(lerpf(a, b, ux), lerpf(c, d, ux), uy)
 
 
-# Exact 1:1 mirror of stage1_treeline_warp() in voxel_terrain.gdshader
-static func stage1_treeline_warp(wx: float, wz: float) -> float:
-	var n1: float = _shader_noise2d(wx * 0.0052 + 3.1, wz * 0.0052 - 1.7) - 0.5
-	var n2: float = _shader_noise2d(wx * 0.0135 - 6.4, wz * 0.0135 + 4.9) - 0.5
-	return n1 * 64.0 + n2 * 24.0
+# Exact 1:1 bit-consistent mirror of stage1_treeline_limit() in voxel_terrain.gdshader
+static func stage1_treeline_limit(wx: float, wz: float, stage2_y: float) -> float:
+	var dwx: float = wx + sin(wz * 0.0085 + 1.1) * 26.0
+	var dwz: float = wz + cos(wx * 0.0080 - 0.7) * 26.0
+	var w1: float = sin(dwx * 0.013 + dwz * 0.007 + 0.6) * 0.5 + 0.5
+	var w2: float = cos(dwx * 0.011 - dwz * 0.017 + 2.0) * 0.5 + 0.5
+	var w3: float = sin(dwx * 0.025 + dwz * 0.021 - 1.3) * 0.5 + 0.5
+	var blend: float = w1 * 0.48 + w2 * 0.34 + w3 * 0.18
+	return stage2_y + AscentMath.smoothstep_val(0.18, 0.86, blend) * 34.0
 
 
 # Exact 1:1 mirror of stage1_trail_metrics().x in voxel_terrain.gdshader
@@ -1043,24 +1047,28 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 	var fissure_norms := PackedVector3Array()
 	var fissure_uvs := PackedVector2Array()
 
-	# Stage I Cold Alpine Conifer Forest (1:1 synced with shader treeline warp + cleared along winding trails!)
+	# Stage I Cold Alpine Conifer Forest (1:1 synced with slope-driven treeline; zero trees on bare rock!)
 	if y_max_est >= -80.0 and y_min_est < b.II + 56.0:
-		for _i in 24:
+		for _i in 26:
 			var tx: float = x_start + rng.randf() * chunk_w
 			var tz: float = z_start + rng.randf() * chunk_d
 			var ty: float = vg.find_surface_y_at(tx, tz)
-			if ty < -80.0 or ty > b.II + 54.0:
-				continue
-			var tree_soil_y: float = ty + stage1_treeline_warp(tx, tz)
-			if tree_soil_y > b.II + 14.0:
-				continue
-			var tree_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 20.0, b.II + 14.0, tree_soil_y)
-			if rng.randf() > tree_prob:
+			if ty < -80.0 or ty > b.II + 48.0:
 				continue
 			if eval_stage1_trail_weight(tx, ty, tz, b.II) > 0.10:
 				continue
 			var t_norm: Vector3 = vg.eval_normal(tx, ty, tz)
-			if t_norm.y < 0.72:
+			if t_norm.y < 0.74:
+				continue
+			var tl_limit: float = stage1_treeline_limit(tx, tz, b.II)
+			var eff_y: float = ty - (t_norm.y - 0.80) * 62.0
+			var above_tl: float = eff_y - tl_limit
+			if above_tl > 2.0:
+				continue
+			var tree_prob: float = 1.0 - AscentMath.smoothstep_val(-26.0, 2.0, above_tl)
+			if ty < b.II - 10.0:
+				tree_prob = 1.0
+			if rng.randf() > tree_prob:
 				continue
 			if sqrt(tx * tx + (tz - spawn_z) * (tz - spawn_z)) < 16.0:
 				continue
@@ -1072,14 +1080,14 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			var ty_mz: float = vg.find_surface_y_at(tx, tz - 0.85, ty)
 			var ty_min: float = minf(ty, minf(minf(ty_px, ty_mx), minf(ty_pz, ty_mz)))
 			var ty_max: float = maxf(ty, maxf(maxf(ty_px, ty_mx), maxf(ty_pz, ty_mz)))
-			if ty_max - ty_min > 1.85:
+			if ty_max - ty_min > 1.80:
 				continue
 			# Seat base slightly below average-to-low perimeter; deep -1.35m trunk root skirt hides any downhill gap
 			var tree_seat_y: float = clampf(lerpf(ty, ty_min, 0.45) - 0.06, ty - 0.52, ty - 0.05)
 
 			var kind_roll: float = rng.randf()
 			var rot_y: float = rng.randf() * TAU
-			var alt_mod: float = 0.72 + 0.30 * tree_prob
+			var alt_mod: float = 0.70 + 0.32 * tree_prob
 			var lean_x: float = (rng.randf() - 0.5) * 0.045
 			var lean_z: float = (rng.randf() - 0.5) * 0.045
 			if kind_roll < 0.42:
@@ -1108,74 +1116,31 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 				snag_xforms.append(Transform3D(snag_basis, Vector3(tx, tree_seat_y, tz)))
 				obstacles.append(ObstacleData.new(tx, ty, tz, 0.38 * sc_s, ty + 6.0 * sc_s))
 
-	# Hardy stray treeline conifers past the main treeline (1:1 aligned with stage1_stray_tree_patch() soil/moss rings!)
-	if y_max_est >= b.II - 24.0 and y_min_est <= b.II + 100.0:
-		var stray_cell: float = 28.0
-		var scx_min: int = int(floorf(x_start / stray_cell))
-		var scx_max: int = int(floorf((x_start + chunk_w - 0.01) / stray_cell))
-		var scz_min: int = int(floorf(z_start / stray_cell))
-		var scz_max: int = int(floorf((z_start + chunk_d - 0.01) / stray_cell))
-		for scz in range(scz_min, scz_max + 1):
-			for scx in range(scx_min, scx_max + 1):
-				var fcx: float = float(scx)
-				var fcz: float = float(scz)
-				if _shader_hash21(fcx + 19.3, fcz - 7.1) <= 0.68:
-					continue
-				var px_c: float = (fcx + 0.34 + 0.32 * _shader_hash21(fcx - 3.7, fcz + 14.2)) * stray_cell
-				var pz_c: float = (fcz + 0.34 + 0.32 * _shader_hash21(fcx + 27.9, fcz - 11.4)) * stray_cell
-				if px_c < x_start or px_c >= x_start + chunk_w or pz_c < z_start or pz_c >= z_start + chunk_d:
-					continue
-				var py_c: float = vg.find_surface_y_at(px_c, pz_c)
-				var p_soil_y: float = py_c + stage1_treeline_warp(px_c, pz_c)
-				if p_soil_y < b.II + 14.0 or p_soil_y > b.II + 54.0:
-					continue
-				if eval_stage1_trail_weight(px_c, py_c, pz_c, b.II) > 0.10:
-					continue
-				var p_norm: Vector3 = vg.eval_normal(px_c, py_c, pz_c)
-				if p_norm.y < 0.68:
-					continue
-				var pocket_count: int = 2 if _shader_hash21(fcx + 41.2, fcz + 17.8) > 0.58 else 1
-				for pi_s in pocket_count:
-					var ang_s: float = _shader_hash21(fcx + float(pi_s) * 9.1, fcz - 3.3) * TAU
-					var dist_s: float = 0.0 if pi_s == 0 else (1.8 + 1.4 * _shader_hash21(fcx - 5.4, fcz + float(pi_s) * 11.7))
-					var stx: float = px_c + cos(ang_s) * dist_s
-					var stz: float = pz_c + sin(ang_s) * dist_s
-					var sty: float = py_c if pi_s == 0 else vg.find_surface_y_at(stx, stz, py_c)
-					if vg.eval_normal(stx, sty, stz).y < 0.66:
-						continue
-					var sty_lo: float = minf(sty, minf(vg.find_surface_y_at(stx + 0.85, stz, sty), vg.find_surface_y_at(stx - 0.85, stz, sty)))
-					if sty - sty_lo > 1.2:
-						continue
-					var s_seat: float = clampf(lerpf(sty, sty_lo, 0.5) - 0.08, sty - 0.55, sty - 0.06)
-					var s_sc: float = 0.68 + _shader_hash21(fcx + float(pi_s) * 3.7, fcz + 6.9) * 0.44
-					var s_rot: float = _shader_hash21(fcx - 8.2, fcz + float(pi_s) * 5.3) * TAU
-					var s_kind: int = 2 if _shader_hash21(fcx + 12.1, fcz - float(pi_s) * 4.7) > 0.45 else 1
-					var s_basis := Basis.from_euler(Vector3((rng.randf() - 0.5) * 0.07, s_rot, (rng.randf() - 0.5) * 0.07)).scaled(Vector3(s_sc, s_sc * 0.92, s_sc))
-					tree_xforms[s_kind].append(Transform3D(s_basis, Vector3(stx, s_seat, stz)))
-					obstacles.append(ObstacleData.new(stx, sty, stz, 0.42 * s_sc, sty + 7.2 * s_sc))
-
-	# Stage I Lush Billowing 3D Meadow Grass (synced to organic treeline warp, winding trails & bare-earth clearings!)
-	if y_max_est >= -30.0 and y_min_est < b.II + 46.0:
-		for _gi in 420:
+	# Stage I Lush Billowing 3D Meadow Grass (denser pure 3D grass tufts, zero extra sprites, synced to treeline!)
+	if y_max_est >= -30.0 and y_min_est < b.II + 56.0:
+		for _gi in 860:
 			var gx: float = x_start + rng.randf() * chunk_w
 			var gz: float = z_start + rng.randf() * chunk_d
 			var gy: float = vg.find_surface_y_at(gx, gz)
-			if gy < -28.0 or gy > b.II + 44.0:
+			if gy < -28.0 or gy > b.II + 50.0:
 				continue
-			var grass_soil_y: float = gy + stage1_treeline_warp(gx, gz)
-			var grass_prob: float = 1.0 - AscentMath.smoothstep_val(b.II - 26.0, b.II + 2.0, grass_soil_y)
-			if rng.randf() > grass_prob:
-				continue
-			if eval_stage1_trail_weight(gx, gy, gz, b.II) > 0.28:
-				continue
-			# Clear 3D grass on bare pine-duff / warm-earth forest clearings so soil patches read cleanly
-			if _shader_noise2d(gx * 0.016 - 11.4, gz * 0.016 + 8.9) > 0.68:
+			var trail_w: float = eval_stage1_trail_weight(gx, gy, gz, b.II)
+			if trail_w > 0.26:
 				continue
 			if sqrt(gx * gx + (gz - spawn_z) * (gz - spawn_z)) < 1.8:
 				continue
 
 			var slope_up: Vector3 = vg.eval_normal(gx, gy, gz, 0.55)
 			if slope_up.y < 0.74:
+				continue
+			var g_tl: float = stage1_treeline_limit(gx, gz, b.II)
+			var g_above: float = (gy - (slope_up.y - 0.80) * 62.0) - g_tl
+			if g_above > 4.0:
+				continue
+			var grass_prob: float = 1.0 - AscentMath.smoothstep_val(-22.0, 4.0, g_above)
+			if gy < b.II - 8.0:
+				grass_prob = maxf(grass_prob, 0.94)
+			if rng.randf() > grass_prob:
 				continue
 
 			var slope_right: Vector3 = slope_up.cross(Vector3.FORWARD).normalized()
@@ -1185,18 +1150,26 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			var slope_basis := Basis(slope_right, slope_up, slope_fwd)
 
 			var patch_h: float = AscentMath.smoothstep_val(0.28, 0.78, _shader_noise2d(gx * 0.024 - 3.1, gz * 0.024 + 7.4))
-			var g_sc: float = 0.84 + rng.randf() * 0.48
-			var g_h: float = lerpf(0.62, 1.38, patch_h) * (0.84 + rng.randf() * 0.34)
-			var g_basis := slope_basis.rotated(slope_up, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc * g_h, g_sc))
-			# Seat slightly below SDF surface so tuft roots tuck cleanly into soil across gentle slopes
-			grass_xforms.append(Transform3D(g_basis, Vector3(gx, gy - 0.06, gz)))
+			var glade_n: float = _shader_noise2d(gx * 0.022 + 5.7, gz * 0.022 - 4.3)
+			var trail_edge: bool = (trail_w >= 0.08 and trail_w <= 0.26)
+			var cluster_count: int = 2 if (grass_prob > 0.60 and (glade_n > 0.50 or trail_edge)) else 1
+			for _ci in cluster_count:
+				var cx_g: float = gx if _ci == 0 else (gx + (rng.randf() - 0.5) * 2.4)
+				var cz_g: float = gz if _ci == 0 else (gz + (rng.randf() - 0.5) * 2.4)
+				var cy_g: float = gy if _ci == 0 else vg.find_surface_y_at(cx_g, cz_g, gy)
+				if _ci > 0 and absf(cy_g - gy) > 0.80:
+					continue
+				var g_sc: float = (0.86 + rng.randf() * 0.52) * lerpf(0.74, 1.04, grass_prob)
+				var g_h: float = lerpf(0.60, 1.38, patch_h) * (0.84 + rng.randf() * 0.34)
+				var g_basis := slope_basis.rotated(slope_up, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc * g_h, g_sc))
+				grass_xforms.append(Transform3D(g_basis, Vector3(cx_g, cy_g - 0.06, cz_g)))
 
 	# Stage I Fallen Conifer Logs
-	if y_max_est >= -20.0 and y_min_est < b.II + 10.0 and rng.randf() < 0.22:
+	if y_max_est >= -20.0 and y_min_est < b.II + 32.0 and rng.randf() < 0.22:
 		var lx: float = x_start + rng.randf() * chunk_w
 		var lz: float = z_start + rng.randf() * chunk_d
 		var ly: float = vg.find_surface_y_at(lx, lz)
-		if ly >= -18.0 and ly + stage1_treeline_warp(lx, lz) <= b.II + 6.0 and eval_stage1_trail_weight(lx, ly, lz, b.II) <= 0.16:
+		if ly >= -18.0 and ly <= stage1_treeline_limit(lx, lz, b.II) - 6.0 and eval_stage1_trail_weight(lx, ly, lz, b.II) <= 0.16:
 			var l_up: Vector3 = vg.eval_normal(lx, ly, lz)
 			if l_up.y >= 0.84 and sqrt(lx * lx + (lz - spawn_z) * (lz - spawn_z)) >= 18.0:
 				var sc_l: float = 0.90 + rng.randf() * 0.36
