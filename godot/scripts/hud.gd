@@ -1159,6 +1159,7 @@ func _build_settings_panel(root: Control) -> void:
 	_chunk_debug_btn.pressed.connect(func() -> void: chunk_debug_toggle_requested.emit())
 	test_row.add_child(_chunk_debug_btn)
 
+	_add_slider(_render_page, "Master Volume", "master_volume", 0.0, 1.0, 0.05, "%", "Master audio volume (0% = muted, 100% = full volume).")
 	_add_slider(_render_page, "Fog Density", "fog_density", 0.0, 2.0, 0.05, "x", "Overall fog density (0.0x = crystal clear, 2.0x = heavy mountain fog).")
 	_add_slider(_render_page, "Camera FOV", "base_fov", 60.0, 95.0, 1.0, "°", "Field of view angle.")
 	_add_slider(_render_page, "Render Distance", "render_distance", 300.0, 1800.0, 50.0, " m", "Draw distance & streamed 3D voxel mountain range.")
@@ -1328,6 +1329,9 @@ func _add_slider(
 
 
 func _fmt_val(v: float, step_v: float, suffix: String) -> String:
+	if suffix == "%":
+		var pct: int = int(roundf(v * 100.0))
+		return "0% (Muted)" if pct <= 0 else "%d%%" % pct
 	if is_equal_approx(step_v, roundf(step_v)):
 		return "%.0f%s" % [v, suffix]
 	return "%.2f%s" % [v, suffix]

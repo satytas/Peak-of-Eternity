@@ -42,10 +42,14 @@ var ruin_mat: ShaderMaterial
 var flag_mat: ShaderMaterial
 var fissure_mat: ShaderMaterial
 var distant_lod_mat: ShaderMaterial
+var alpine_rock_mat: ShaderMaterial
+var ice_spike_mat: ShaderMaterial
 var _distant_lod_inst: MeshInstance3D
 var _distant_lod_center_x: float = 0.0
 
 var boulder_meshes: Array[ArrayMesh] = []
+var alpine_rock_meshes: Array[Mesh] = []
+var ice_spike_meshes: Array[Mesh] = []
 var trunk_meshes: Array[ArrayMesh] = []
 var pine_foliage_meshes: Array[ArrayMesh] = []
 var pine_foliage_lod_meshes: Array[ArrayMesh] = []
@@ -159,9 +163,16 @@ func _init_resources() -> void:
 	distant_lod_mat.shader = _distant_lod_shader
 	distant_lod_mat.render_priority = 0
 
+	alpine_rock_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.0)
+	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 770.0)
+	ice_spike_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.16, 0.04)
+	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.65)
+
 	shared_materials = [
 		terrain_mat,
 		boulder_mat,
+		alpine_rock_mat,
+		ice_spike_mat,
 		trunk_mat,
 		pine_mat,
 		snag_mat,
@@ -210,6 +221,42 @@ func _init_resources() -> void:
 	flag_pole_mesh = AscentPropMeshes.build_flag_pole_mesh()
 	flag_pennant_mesh = AscentPropMeshes.build_flag_pennant_mesh()
 
+	# Load Blender Task 7 Batch 1 stylized .glb alpine rock outcrops & glacial ice spikes
+	alpine_rock_meshes = [
+		_load_glb_mesh("res://assets/models/alpine_granite_outcrop_a.glb"),
+		_load_glb_mesh("res://assets/models/alpine_granite_outcrop_b.glb"),
+		_load_glb_mesh("res://assets/models/alpine_granite_boulder_a.glb"),
+		_load_glb_mesh("res://assets/models/alpine_granite_boulder_b.glb"),
+	]
+	ice_spike_meshes = [
+		_load_glb_mesh("res://assets/models/ice_spikes_cluster_a.glb"),
+		_load_glb_mesh("res://assets/models/ice_spikes_cluster_b.glb"),
+	]
+
+
+func _extract_first_mesh(node: Node) -> Mesh:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			return mi.mesh
+	for child in node.get_children():
+		var found: Mesh = _extract_first_mesh(child)
+		if found != null:
+			return found
+	return null
+
+
+func _load_glb_mesh(res_path: String) -> Mesh:
+	if ResourceLoader.exists(res_path):
+		var packed: Variant = load(res_path)
+		if packed is PackedScene:
+			var inst: Node = (packed as PackedScene).instantiate()
+			var m: Mesh = _extract_first_mesh(inst)
+			inst.free()
+			if m != null:
+				return m
+	return null
+
 
 func _make_prop_mat(col: Color, rough: float, metal: float) -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
@@ -232,7 +279,7 @@ func setup(initial_settings: AscentSettings) -> void:
 	if old != null:
 		old.queue_free()
 
-	_max_in_flight = 2
+	_max_in_flight = clampi(OS.get_processor_count() - 2, 6, 12)
 	settings = initial_settings.clone()
 	bounds = settings.get_stage_bounds()
 	_init_resources()
@@ -240,7 +287,7 @@ func setup(initial_settings: AscentSettings) -> void:
 
 	voxel_gen = AscentVoxelGen.new()
 	voxel_gen.configure(settings)
-	_cached_voxel_graph = voxel_gen.build_voxel_generator_graph(VOXEL_SCALE)
+	_cached_voxel_graph = voxel_gen.build_surface_height_graph(VOXEL_SCALE)
 	_build_voxel_terrain_node(Vector3(0.0, 4.0, voxel_gen.compute_base_z(4.0)))
 	_rebuild_distant_mountain_lod(0.0)
 
@@ -294,7 +341,7 @@ func _build_voxel_terrain_node(initial_pos: Vector3 = Vector3(NAN, NAN, NAN)) ->
 	var use_lods: bool = settings.voxel_lods_enabled
 
 	if _cached_voxel_graph == null:
-		_cached_voxel_graph = voxel_gen.build_voxel_generator_graph(VOXEL_SCALE)
+		_cached_voxel_graph = voxel_gen.build_surface_height_graph(VOXEL_SCALE)
 
 	if is_instance_valid(_surface_terrain) and _surface_terrain.is_inside_tree():
 		_surface_terrain.call("configure", voxel_gen, _cached_voxel_graph, terrain_mat, VOXEL_SCALE, view_dist, use_lods)
@@ -443,7 +490,7 @@ func rebuild_all_chunks(px: float, py: float, pz: float = NAN) -> void:
 	active_chunks.clear()
 
 	voxel_gen.configure(settings)
-	_cached_voxel_graph = voxel_gen.build_voxel_generator_graph(VOXEL_SCALE)
+	_cached_voxel_graph = voxel_gen.build_surface_height_graph(VOXEL_SCALE)
 	_build_voxel_terrain_node(Vector3(px, py, _resolve_ref_z(py, pz)))
 	_rebuild_distant_mountain_lod(px)
 	update_streaming_chunks(px, py, false, 16, pz)
@@ -556,6 +603,24 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 			_set_vis_range(b_inst, 0.0, SMALL_STONE_VIS_DIST)
 		group.add_child(b_inst)
 
+	var ar_counts: Array = payload.get("alpine_rock_counts", [])
+	var ar_bufs: Array = payload.get("alpine_rock_bufs", [])
+	for v_idx in mini(ar_counts.size(), alpine_rock_meshes.size()):
+		var ar_cnt: int = int(ar_counts[v_idx])
+		if ar_cnt > 0 and alpine_rock_meshes[v_idx] != null:
+			var ar_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(alpine_rock_meshes[v_idx], alpine_rock_mat, ar_cnt, ar_bufs[v_idx], true)
+			_set_vis_range(ar_inst, 0.0, 310.0 if v_idx <= 1 else 220.0)
+			group.add_child(ar_inst)
+
+	var is_counts: Array = payload.get("ice_spike_counts", [])
+	var is_bufs: Array = payload.get("ice_spike_bufs", [])
+	for v_idx in mini(is_counts.size(), ice_spike_meshes.size()):
+		var is_cnt: int = int(is_counts[v_idx])
+		if is_cnt > 0 and ice_spike_meshes[v_idx] != null:
+			var is_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(ice_spike_meshes[v_idx], ice_spike_mat, is_cnt, is_bufs[v_idx], true)
+			_set_vis_range(is_inst, 0.0, 290.0)
+			group.add_child(is_inst)
+
 	var fp_cnt: int = int(payload["flag_pole_count"])
 	if fp_cnt > 0:
 		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(flag_pole_mesh, trunk_mat, fp_cnt, payload["flag_pole_buf"]))
@@ -610,8 +675,9 @@ func _enqueue_prop_chunk_async(cx: int, cz: int, key: Vector2i) -> void:
 	_queue_mutex.unlock()
 
 	var vg_ref: AscentVoxelGen = voxel_gen
+	var hg_ref: VoxelGeneratorGraph = _cached_voxel_graph
 	var task_id: int = WorkerThreadPool.add_task(func() -> void:
-		var payload: Dictionary = AscentWorldFeatures.populate_voxel_chunk_features(cx, cz, vg_ref)
+		var payload: Dictionary = AscentWorldFeatures.populate_voxel_chunk_features(cx, cz, vg_ref, hg_ref)
 		payload["key"] = key
 		payload["gen_id"] = gen_id
 		_queue_mutex.lock()
@@ -619,7 +685,7 @@ func _enqueue_prop_chunk_async(cx: int, cz: int, key: Vector2i) -> void:
 		if not _shutting_down and gen_id == _generation_id:
 			_pending_payloads[key] = payload
 		_queue_mutex.unlock()
-	)
+	, false)
 	_active_task_ids.append(task_id)
 
 
@@ -642,16 +708,23 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 			_active_task_ids.remove_at(i)
 
 	var freed: int = 0
-	var max_frees: int = 8 if instant else 2
+	var max_frees: int = 24 if instant else 10
 	while not _free_queue.is_empty() and freed < max_frees:
 		var fn: Node3D = _free_queue.pop_back()
 		if is_instance_valid(fn):
 			fn.queue_free()
 		freed += 1
 
-	# 3. Stream lightweight prop cells asynchronously around player (terrain is already 100% C++ VoxelLodTerrain!)
+	# 3. Stream lightweight prop cells asynchronously around player (C++ SIMD heightfield patch!)
 	var cur_cx: int = int(floorf(px / CHUNK_W))
 	var cur_cz: int = int(floorf(ref_z / CHUNK_D))
+	var jumped_far: bool = (_last_stream_cx != 999999 and (absi(cur_cx - _last_stream_cx) + absi(cur_cz - _last_stream_cz)) > 8)
+	if jumped_far:
+		_queue_mutex.lock()
+		_generation_id += 1
+		_in_flight.clear()
+		_pending_payloads.clear()
+		_queue_mutex.unlock()
 	var prop_dist: float = clampf(settings.render_distance * 0.72, 240.0, 440.0)
 	var grid_changed: bool = (
 		instant
@@ -725,7 +798,7 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 	_queue_mutex.unlock()
 
 	var prop_commit_start_us: int = Time.get_ticks_usec()
-	var max_prop_commits: int = 8 if instant else 1
+	var max_prop_commits: int = 12 if instant else 6
 	var committed: int = 0
 	for rk in ready_keys:
 		if committed >= max_prop_commits:
@@ -740,7 +813,7 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		if not payload.is_empty() and int(payload["gen_id"]) == cur_gen:
 			_commit_prop_payload(payload)
 			committed += 1
-			if not instant and (Time.get_ticks_usec() - prop_commit_start_us) >= 1200:
+			if not instant and (Time.get_ticks_usec() - prop_commit_start_us) >= 3500:
 				break
 
 	if in_flight_count < _max_in_flight:

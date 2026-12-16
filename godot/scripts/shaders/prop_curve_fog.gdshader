@@ -4,6 +4,8 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 uniform vec3 u_albedo : source_color = vec3(1.0);
 uniform float u_roughness = 0.9;
 uniform float u_metallic = 0.0;
+uniform float u_snow_cap_y = 99999.0;
+uniform float u_ice_rim = 0.0;
 
 uniform vec3 u_cam_pos = vec3(0.0);
 uniform vec2 u_cam_right = vec2(1.0, 0.0);
@@ -32,6 +34,7 @@ uniform float u_above_cloud_fog = 0.0;
 uniform float u_night_mix = 0.0;
 
 varying vec3 v_raw_world_pos;
+varying vec3 v_world_norm;
 
 float fog_hash21(vec2 p) {
 	p = fract(p * vec2(127.1, 311.7));
@@ -52,12 +55,31 @@ float fog_noise2d(vec2 p) {
 
 void vertex() {
 	v_raw_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 wn = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	float wl = length(wn);
+	v_world_norm = wl > 1e-5 ? (wn / wl) : vec3(0.0, 1.0, 0.0);
 }
 
 void fragment() {
-	ALBEDO = u_albedo * COLOR.rgb;
-	ROUGHNESS = u_roughness;
+	vec3 base_col = u_albedo * COLOR.rgb;
+	float rough_val = u_roughness;
+	if (u_snow_cap_y < 50000.0) {
+		float s3_snow = smoothstep(u_snow_cap_y - 30.0, u_snow_cap_y + 70.0, v_raw_world_pos.y);
+		float s4_dark = smoothstep(u_snow_cap_y + 760.0, u_snow_cap_y + 920.0, v_raw_world_pos.y);
+		// Shift Stage IV rocks slightly darker toward moonlit basalt
+		base_col = mix(base_col, base_col * vec3(0.62, 0.68, 0.82), s4_dark * 0.72);
+		// Crisp alpine snow dusting on upward-facing granite ledges in Stage III-IV
+		float up_snow = smoothstep(0.50, 0.78, v_world_norm.y) * s3_snow * (1.0 - s4_dark * 0.45);
+		base_col = mix(base_col, vec3(0.84, 0.89, 0.96), up_snow * 0.88);
+		rough_val = mix(rough_val, 0.74, up_snow * 0.6);
+	}
+	ALBEDO = base_col;
+	ROUGHNESS = rough_val;
 	METALLIC = u_metallic;
+	if (u_ice_rim > 0.01) {
+		float fres = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 2.5);
+		EMISSION = vec3(0.28, 0.72, 0.96) * fres * u_ice_rim * (0.45 + 0.55 * u_night_mix);
+	}
 
 	vec3 cam_to_frag = v_raw_world_pos - u_cam_pos;
 	float cam_dist = length(cam_to_frag);

@@ -395,12 +395,20 @@ func update_settings(next: AscentSettings) -> void:
 		or not is_equal_approx(next.biome_balance, settings.biome_balance)
 		or not is_equal_approx(next.boulder_strength, settings.boulder_strength)
 		or not is_equal_approx(next.bastion_height, settings.bastion_height)
+		or not is_equal_approx(next.hill_variation, settings.hill_variation)
+		or not is_equal_approx(next.hill_randomness, settings.hill_randomness)
+		or not is_equal_approx(next.hill_spikiness, settings.hill_spikiness)
+		or not is_equal_approx(next.stacked_hill_chance, settings.stacked_hill_chance)
+		or not is_equal_approx(next.hill_spacing, settings.hill_spacing)
+		or not is_equal_approx(next.terrain_realism, settings.terrain_realism)
+		or JSON.stringify(next.terrain_curves) != JSON.stringify(settings.terrain_curves)
 	)
 	var render_dist_changed: bool = not is_equal_approx(next.render_distance, settings.render_distance)
 	var vsync_changed: bool = next.vsync_enabled != settings.vsync_enabled
 
 	settings = next.clone()
 	settings.save_to_disk()
+	AscentSettings.apply_master_volume(settings.master_volume)
 
 	if vsync_changed:
 		DisplayServer.window_set_vsync_mode(

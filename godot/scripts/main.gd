@@ -15,6 +15,7 @@ func _ready() -> void:
 
 	AscentPlayer.ensure_input_map()
 	settings = AscentSettings.load_from_disk()
+	AscentSettings.apply_master_volume(settings.master_volume)
 	DisplayServer.window_set_vsync_mode(
 		DisplayServer.VSYNC_ENABLED if settings.vsync_enabled else DisplayServer.VSYNC_DISABLED
 	)

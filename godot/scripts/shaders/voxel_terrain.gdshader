@@ -343,7 +343,8 @@ void fragment() {
 		}
 	}
 
-	// STAGE III Snowdrifts & Glacial Ice + STAGE IV Crisp Moonlit Summit Snow & Subtle Frosted Ice
+	// STAGE III Crisp Alpine Snowfields & Cohesive Glacier Ice + STAGE IV Moonlit Basalt & Hoarfrost
+	// (Geological slope + strata-driven rock exposure & wind-scoured glacier ice; eliminates splattered cow-spot blobs!)
 	float snow_allowed = smoothstep(g_stage3_y - 45.0, g_stage3_y + 12.0, cp.y);
 	float snow_mix = 0.0;
 	float ice_w = 0.0;
@@ -351,36 +352,45 @@ void fragment() {
 		float snow_warp = (vnoise3(cp * 0.0042 + vec3(4.2, -8.1, 2.3)) - 0.5) * 115.0;
 		float snow_alt = smoothstep(g_stage3_y - 40.0, g_stage3_y + 96.0, cp.y + snow_warp) * snow_allowed;
 
-		// Smooth snow-hold & rime edges (avoids per-triangle sawtooth teeth along diagonal cliff rims
-		// while keeping full crisp low-poly lighting via wn)
-		float snow_ny = mix(ny, wn.y, 0.08) + (grain_n - 0.5) * 0.035;
-		float snow_hold_s3 = smoothstep(0.57, 0.69, snow_ny);
-		float s3_snow = clamp(snow_alt * snow_hold_s3 * (0.94 + patch_n * 0.12), 0.0, 1.0);
+		// Crisp geological rock-strata breakup along steep cliff faces (replaces smooth blurred ovals!)
+		float cliff_fbm = s1_fbm(vec2(cp.x * 0.024 + cp.z * 0.014, cp.y * 0.048));
+		float cliff_strata = (strata_n - 0.5) * 0.11 + (cliff_fbm - 0.5) * 0.13;
+		float snow_ny = mix(ny, wn.y, 0.18) + cliff_strata;
+
+		// Snow holds cleanly on walkable/moderate slopes; exposed stratified granite emerges cleanly on steep walls (> ~50 deg)
+		float snow_hold_s3 = smoothstep(0.50, 0.62, snow_ny);
+		float s3_snow = clamp(snow_alt * snow_hold_s3, 0.0, 1.0);
 
 		float s4_rime = 0.0;
 		if (s4_w > 0.005) {
-			float rime_patch = smoothstep(0.42, 0.60, vnoise3(cp * 0.014 + vec3(-6.2, 3.8, 9.1)));
-			s4_rime = clamp(smoothstep(0.58, 0.70, snow_ny) * (0.68 + rime_patch * 0.30), 0.0, 0.88);
+			float rime_band = smoothstep(0.36, 0.66, cliff_fbm);
+			s4_rime = clamp(smoothstep(0.56, 0.68, snow_ny) * (0.72 + rime_band * 0.24), 0.0, 0.90);
 		}
 
 		snow_mix = mix(s3_snow, s4_rime, s4_w);
-		vec3 s3_snow_col = vec3(0.84, 0.90, 0.97) + (grain_n - 0.5) * 0.016;
-		vec3 s4_rime_col = vec3(0.72, 0.80, 0.92) + (grain_n - 0.5) * 0.014;
+
+		// Subtle wind-swept snow drift modulation so hills & ridges read cleanly in bright sun without blowing out flat white
+		float drift_n = s1_fbm(cp.xz * 0.015 + vec2(cp.y * 0.010, -cp.y * 0.008));
+		vec3 snow_shadow_tint = vec3(0.71, 0.79, 0.89);
+		vec3 snow_lit_tint = vec3(0.84, 0.89, 0.95);
+		vec3 s3_snow_col = mix(snow_shadow_tint, snow_lit_tint, smoothstep(0.28, 0.78, drift_n)) + (grain_n - 0.5) * 0.014;
+		vec3 s4_rime_col = mix(vec3(0.62, 0.72, 0.86), vec3(0.76, 0.84, 0.94), smoothstep(0.30, 0.78, drift_n)) + (grain_n - 0.5) * 0.012;
+
+		// Subtle frosted rock-to-snow rim blend so exposed granite cliff edges look natural (zero dark ring halo)
+		float frost_rim = smoothstep(0.38, 0.58, snow_ny) * (1.0 - snow_mix) * snow_alt;
+		col = mix(col, mix(col, s3_snow_col, 0.42), frost_rim * 0.65);
 		col = mix(col, mix(s3_snow_col, s4_rime_col, s4_w), snow_mix);
 
-		// Frosted glacier ice patches on steep walls (gated to steep exposed walls only)
-		float ice_wall = (1.0 - smoothstep(0.50, 0.62, ny)) * smoothstep(0.06, 0.20, ny);
-		if (ice_wall > 0.005 && snow_mix < 0.98) {
-			float ice_n = vnoise3(cp * 0.012 + vec3(14.2, 0.0, -7.1));
-			float ice_thresh = mix(0.60, 0.62, s4_w);
-			ice_w = smoothstep(ice_thresh - 0.05, ice_thresh + 0.05, ice_n) * snow_allowed * ice_wall * (1.0 - snow_mix * 0.88);
-			if (ice_w > 0.01) {
-				vec3 view_dir_ws = normalize(CAMERA_POSITION_WORLD - wp);
-				float fresnel = pow(1.0 - clamp(dot(wn, view_dir_ws), 0.0, 1.0), 2.5);
-				vec3 ice_s3 = mix(vec3(0.28, 0.52, 0.74), vec3(0.68, 0.86, 0.96), fresnel * 0.38 + patch_n * 0.16);
-				vec3 ice_s4 = mix(vec3(0.22, 0.38, 0.60), vec3(0.54, 0.72, 0.90), fresnel * 0.38 + patch_n * 0.14);
-				col = mix(col, mix(ice_s3, ice_s4, s4_w), ice_w * mix(0.82, 0.60, s4_w));
-			}
+		// Cohesive wind-scoured glacial blue-ice sheets sweeping along upper ridges & glacier chutes (no dark-rimmed blue blobs!)
+		float ice_field = s1_fbm(cp.xz * 0.0095 + vec2(11.4, -6.8) + vec2(cp.y * 0.006, 0.0));
+		float ice_slope_w = smoothstep(0.34, 0.68, ny) * (1.0 - smoothstep(0.76, 0.92, ny));
+		ice_w = smoothstep(0.56, 0.74, ice_field) * snow_alt * ice_slope_w;
+		if (ice_w > 0.01) {
+			vec3 view_dir_ws = normalize(CAMERA_POSITION_WORLD - wp);
+			float fresnel = pow(1.0 - clamp(dot(wn, view_dir_ws), 0.0, 1.0), 2.4);
+			vec3 ice_s3 = mix(vec3(0.54, 0.74, 0.89), vec3(0.78, 0.90, 0.97), fresnel * 0.42 + drift_n * 0.28);
+			vec3 ice_s4 = mix(vec3(0.30, 0.48, 0.70), vec3(0.58, 0.76, 0.92), fresnel * 0.44 + drift_n * 0.22);
+			col = mix(col, mix(ice_s3, ice_s4, s4_w), ice_w * mix(0.68, 0.58, s4_w));
 		}
 	}
 

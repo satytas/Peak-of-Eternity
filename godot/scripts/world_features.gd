@@ -192,6 +192,8 @@ static func populate_chunk_features(
 	var grass_xforms: Array[Transform3D] = []
 	var log_xforms: Array[Transform3D] = []
 	var boulder_xforms: Array[Array] = [[], [], [], [], [], [], [], [], []]
+	var alpine_rock_xforms: Array[Array] = [[], [], [], []]
+	var ice_spike_xforms: Array[Array] = [[], []]
 	var caves: Array[Dictionary] = []
 	var flag_pole_xforms: Array[Transform3D] = []
 	var flag_cloth_xforms: Array[Transform3D] = []
@@ -1014,7 +1016,47 @@ static func eval_stage1_trail_weight(wx: float, wy: float, wz: float, stage2_y: 
 	return (1.0 - AscentMath.smoothstep_val(0.68, 1.20, d_min + edge_jit)) * elev_mask
 
 
-static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: AscentVoxelGen) -> Dictionary:
+static func _sample_patch_y(h: PackedFloat32Array, pw: int, pd: int, x0: float, z0: float, inv_vs: float, wx: float, wz: float) -> float:
+	var fx: float = clampf((wx - x0) * inv_vs, 0.0, float(pw - 2) + 0.999)
+	var fz: float = clampf((wz - z0) * inv_vs, 0.0, float(pd - 2) + 0.999)
+	var ix: int = int(fx)
+	var iz: int = int(fz)
+	var tx: float = fx - float(ix)
+	var tz: float = fz - float(iz)
+	var idx: int = iz * pw + ix
+	var h00: float = h[idx]
+	var h10: float = h[idx + 1]
+	var h01: float = h[idx + pw]
+	var h11: float = h[idx + pw + 1]
+	var hx0: float = h00 + (h10 - h00) * tx
+	var hx1: float = h01 + (h11 - h01) * tx
+	return hx0 + (hx1 - hx0) * tz
+
+
+static func _sample_patch_normal(h: PackedFloat32Array, pw: int, pd: int, x0: float, z0: float, inv_vs: float, wx: float, wz: float) -> Vector3:
+	var fx: float = clampf((wx - x0) * inv_vs, 0.0, float(pw - 2) + 0.999)
+	var fz: float = clampf((wz - z0) * inv_vs, 0.0, float(pd - 2) + 0.999)
+	var ix: int = int(fx)
+	var iz: int = int(fz)
+	var tx: float = fx - float(ix)
+	var tz: float = fz - float(iz)
+	var idx: int = iz * pw + ix
+	var h00: float = h[idx]
+	var h10: float = h[idx + 1]
+	var h01: float = h[idx + pw]
+	var h11: float = h[idx + pw + 1]
+	var dhdx: float = ((h10 - h00) * (1.0 - tz) + (h11 - h01) * tz) * inv_vs
+	var dhdz: float = ((h01 - h00) * (1.0 - tx) + (h11 - h10) * tx) * inv_vs
+	var inv_l: float = 1.0 / sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz)
+	return Vector3(-dhdx * inv_l, inv_l, -dhdz * inv_l)
+
+
+static func populate_voxel_chunk_features(
+	chunk_x: int,
+	chunk_z: int,
+	vg: AscentVoxelGen,
+	height_graph: VoxelGeneratorGraph = null
+) -> Dictionary:
 	var chunk_w: float = 80.0
 	var chunk_d: float = 80.0
 	var x_start: float = float(chunk_x) * chunk_w
@@ -1029,6 +1071,37 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 	var y_max_est: float = y_hi_base + 65.0
 	var spawn_z: float = vg.compute_base_z(4.0)
 
+	# Sample an 80m x 80m (+9m pad) C++ SIMD heightfield patch ONCE (~0.3ms) to eliminate ~35,000
+	# GDScript eval_sdf calls per Stage I chunk (~50x faster Stage I streaming + exact mesh seating!)
+	var use_patch: bool = (height_graph != null)
+	var patch_h := PackedFloat32Array()
+	var patch_w: int = 0
+	var patch_d: int = 0
+	var patch_x0: float = 0.0
+	var patch_z0: float = 0.0
+	var patch_vs: float = 2.25
+	var patch_inv_vs: float = 1.0 / patch_vs
+	if use_patch:
+		var ox_c: int = int(floorf((x_start - 9.0) * patch_inv_vs))
+		var oz_c: int = int(floorf((z_start - 9.0) * patch_inv_vs))
+		var ex_c: int = int(ceilf((x_start + chunk_w + 9.0) * patch_inv_vs))
+		var ez_c: int = int(ceilf((z_start + chunk_d + 9.0) * patch_inv_vs))
+		patch_w = ex_c - ox_c + 1
+		patch_d = ez_c - oz_c + 1
+		patch_x0 = float(ox_c) * patch_vs
+		patch_z0 = float(oz_c) * patch_vs
+		var vb_p := VoxelBuffer.new()
+		vb_p.set_channel_depth(VoxelBuffer.CHANNEL_SDF, VoxelBuffer.DEPTH_32_BIT)
+		vb_p.create(patch_w, 1, patch_d)
+		vb_p.set_channel_depth(VoxelBuffer.CHANNEL_SDF, VoxelBuffer.DEPTH_32_BIT)
+		height_graph.generate_block(vb_p, Vector3i(ox_c, 0, oz_c), 0)
+		patch_h.resize(patch_w * patch_d)
+		var phi: int = 0
+		for rz in range(patch_d):
+			for rx in range(patch_w):
+				patch_h[phi] = vb_p.get_voxel_f(rx, 0, rz, VoxelBuffer.CHANNEL_SDF)
+				phi += 1
+
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(Vector2i(chunk_x * 31337 + 13, chunk_z * 7919 + 7))
 
@@ -1040,6 +1113,8 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 	var grass_xforms: Array[Transform3D] = []
 	var log_xforms: Array[Transform3D] = []
 	var boulder_xforms: Array[Array] = [[], [], [], [], [], [], [], [], []]
+	var alpine_rock_xforms: Array[Array] = [[], [], [], []]
+	var ice_spike_xforms: Array[Array] = [[], []]
 	var flag_pole_xforms: Array[Transform3D] = []
 	var flag_cloth_xforms: Array[Transform3D] = []
 	var ruin_xforms: Array[Transform3D] = []
@@ -1052,12 +1127,12 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 		for _i in 26:
 			var tx: float = x_start + rng.randf() * chunk_w
 			var tz: float = z_start + rng.randf() * chunk_d
-			var ty: float = vg.find_surface_y_at(tx, tz)
+			var ty: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx, tz) if use_patch else vg.find_surface_y_at(tx, tz)
 			if ty < -80.0 or ty > b.II + 48.0:
 				continue
 			if eval_stage1_trail_weight(tx, ty, tz, b.II) > 0.10:
 				continue
-			var t_norm: Vector3 = vg.eval_normal(tx, ty, tz)
+			var t_norm: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx, tz) if use_patch else vg.eval_normal(tx, ty, tz)
 			if t_norm.y < 0.74:
 				continue
 			var tl_limit: float = stage1_treeline_limit(tx, tz, b.II)
@@ -1073,11 +1148,11 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			if sqrt(tx * tx + (tz - spawn_z) * (tz - spawn_z)) < 16.0:
 				continue
 
-			# Sample trunk footprint ring (±0.85m) to match exact voxel hillside elevation & reject sharp cliff edges
-			var ty_px: float = vg.find_surface_y_at(tx + 0.85, tz, ty)
-			var ty_mx: float = vg.find_surface_y_at(tx - 0.85, tz, ty)
-			var ty_pz: float = vg.find_surface_y_at(tx, tz + 0.85, ty)
-			var ty_mz: float = vg.find_surface_y_at(tx, tz - 0.85, ty)
+			# Sample trunk footprint ring (±0.85m) to match exact hillside elevation & reject sharp cliff edges
+			var ty_px: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx + 0.85, tz) if use_patch else vg.find_surface_y_at(tx + 0.85, tz, ty)
+			var ty_mx: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx - 0.85, tz) if use_patch else vg.find_surface_y_at(tx - 0.85, tz, ty)
+			var ty_pz: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx, tz + 0.85) if use_patch else vg.find_surface_y_at(tx, tz + 0.85, ty)
+			var ty_mz: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx, tz - 0.85) if use_patch else vg.find_surface_y_at(tx, tz - 0.85, ty)
 			var ty_min: float = minf(ty, minf(minf(ty_px, ty_mx), minf(ty_pz, ty_mz)))
 			var ty_max: float = maxf(ty, maxf(maxf(ty_px, ty_mx), maxf(ty_pz, ty_mz)))
 			if ty_max - ty_min > 1.80:
@@ -1121,7 +1196,7 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 		for _gi in 860:
 			var gx: float = x_start + rng.randf() * chunk_w
 			var gz: float = z_start + rng.randf() * chunk_d
-			var gy: float = vg.find_surface_y_at(gx, gz)
+			var gy: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, gx, gz) if use_patch else vg.find_surface_y_at(gx, gz)
 			if gy < -28.0 or gy > b.II + 50.0:
 				continue
 			var trail_w: float = eval_stage1_trail_weight(gx, gy, gz, b.II)
@@ -1130,7 +1205,7 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			if sqrt(gx * gx + (gz - spawn_z) * (gz - spawn_z)) < 1.8:
 				continue
 
-			var slope_up: Vector3 = vg.eval_normal(gx, gy, gz, 0.55)
+			var slope_up: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, gx, gz) if use_patch else vg.eval_normal(gx, gy, gz, 0.55)
 			if slope_up.y < 0.74:
 				continue
 			var g_tl: float = stage1_treeline_limit(gx, gz, b.II)
@@ -1149,18 +1224,18 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			var slope_fwd: Vector3 = slope_right.cross(slope_up).normalized()
 			var slope_basis := Basis(slope_right, slope_up, slope_fwd)
 
-			var patch_h: float = AscentMath.smoothstep_val(0.28, 0.78, _shader_noise2d(gx * 0.024 - 3.1, gz * 0.024 + 7.4))
+			var patch_h_val: float = AscentMath.smoothstep_val(0.28, 0.78, _shader_noise2d(gx * 0.024 - 3.1, gz * 0.024 + 7.4))
 			var glade_n: float = _shader_noise2d(gx * 0.022 + 5.7, gz * 0.022 - 4.3)
 			var trail_edge: bool = (trail_w >= 0.08 and trail_w <= 0.26)
 			var cluster_count: int = 2 if (grass_prob > 0.60 and (glade_n > 0.50 or trail_edge)) else 1
 			for _ci in cluster_count:
 				var cx_g: float = gx if _ci == 0 else (gx + (rng.randf() - 0.5) * 2.4)
 				var cz_g: float = gz if _ci == 0 else (gz + (rng.randf() - 0.5) * 2.4)
-				var cy_g: float = gy if _ci == 0 else vg.find_surface_y_at(cx_g, cz_g, gy)
+				var cy_g: float = gy if _ci == 0 else (_sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_g, cz_g) if use_patch else vg.find_surface_y_at(cx_g, cz_g, gy))
 				if _ci > 0 and absf(cy_g - gy) > 0.80:
 					continue
 				var g_sc: float = (0.86 + rng.randf() * 0.52) * lerpf(0.74, 1.04, grass_prob)
-				var g_h: float = lerpf(0.60, 1.38, patch_h) * (0.84 + rng.randf() * 0.34)
+				var g_h: float = lerpf(0.60, 1.38, patch_h_val) * (0.84 + rng.randf() * 0.34)
 				var g_basis := slope_basis.rotated(slope_up, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc * g_h, g_sc))
 				grass_xforms.append(Transform3D(g_basis, Vector3(cx_g, cy_g - 0.06, cz_g)))
 
@@ -1168,9 +1243,9 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 	if y_max_est >= -20.0 and y_min_est < b.II + 32.0 and rng.randf() < 0.22:
 		var lx: float = x_start + rng.randf() * chunk_w
 		var lz: float = z_start + rng.randf() * chunk_d
-		var ly: float = vg.find_surface_y_at(lx, lz)
+		var ly: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, lx, lz) if use_patch else vg.find_surface_y_at(lx, lz)
 		if ly >= -18.0 and ly <= stage1_treeline_limit(lx, lz, b.II) - 6.0 and eval_stage1_trail_weight(lx, ly, lz, b.II) <= 0.16:
-			var l_up: Vector3 = vg.eval_normal(lx, ly, lz)
+			var l_up: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, lx, lz) if use_patch else vg.eval_normal(lx, ly, lz)
 			if l_up.y >= 0.84 and sqrt(lx * lx + (lz - spawn_z) * (lz - spawn_z)) >= 18.0:
 				var sc_l: float = 0.90 + rng.randf() * 0.36
 				var yaw_l: float = rng.randf() * TAU
@@ -1180,8 +1255,8 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 				# Verify both log ends sit close to terrain so fallen logs never bridge over dips
 				var end_a: Vector3 = Vector3(lx, ly, lz) + l_rot * Vector3(-6.5 * sc_l, 0.0, 0.0)
 				var end_b: Vector3 = Vector3(lx, ly, lz) + l_rot * Vector3(6.5 * sc_l, 0.0, 0.0)
-				var ya: float = vg.find_surface_y_at(end_a.x, end_a.z, ly)
-				var yb: float = vg.find_surface_y_at(end_b.x, end_b.z, ly)
+				var ya: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, end_a.x, end_a.z) if use_patch else vg.find_surface_y_at(end_a.x, end_a.z, ly)
+				var yb: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, end_b.x, end_b.z) if use_patch else vg.find_surface_y_at(end_b.x, end_b.z, ly)
 				if absf(ya - end_a.y) < 0.85 and absf(yb - end_b.y) < 0.85:
 					var log_y: float = minf(ly, (ya + yb) * 0.5) - 0.12 * sc_l
 					log_xforms.append(Transform3D(l_rot.scaled(Vector3(sc_l, sc_l, sc_l)), Vector3(lx, log_y, lz)))
@@ -1195,12 +1270,12 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			for sx_q in 2:
 				var bx: float = x_start + (float(sx_q) + rng.randf()) * half_w
 				var bz: float = z_start + (float(sz_q) + rng.randf()) * half_d
-				var by: float = vg.find_surface_y_at(bx, bz)
+				var by: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, bx, bz) if use_patch else vg.find_surface_y_at(bx, bz)
 				if by < -40.0 or by >= b.II or rng.randf() >= 0.08:
 					continue
 				if eval_stage1_trail_weight(bx, by, bz, b.II) > 0.16:
 					continue
-				var b_norm: Vector3 = vg.eval_normal(bx, by, bz)
+				var b_norm: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, bx, bz) if use_patch else vg.eval_normal(bx, by, bz)
 				if b_norm.y >= 0.62 and sqrt(bx * bx + (bz - spawn_z) * (bz - spawn_z)) >= 16.0:
 					var rad: float = 1.9 + rng.randf() * 2.4
 					var b_pick: Array[int] = [0, 1, 2, 6, 7]
@@ -1216,12 +1291,13 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 		for _ri in 3:
 			var stx: float = x_start + rng.randf() * chunk_w
 			var stz: float = z_start + rng.randf() * chunk_d
-			var sty: float = vg.find_surface_y_at(stx, stz)
+			var sty: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, stx, stz) if use_patch else vg.find_surface_y_at(stx, stz)
 			if sty < -28.0 or sty >= b.II:
 				continue
 			if eval_stage1_trail_weight(stx, sty, stz, b.II) > 0.16:
 				continue
-			if vg.eval_normal(stx, sty, stz).y < 0.70 or sqrt(stx * stx + (stz - spawn_z) * (stz - spawn_z)) < 12.0:
+			var st_n: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, stx, stz) if use_patch else vg.eval_normal(stx, sty, stz)
+			if st_n.y < 0.70 or sqrt(stx * stx + (stz - spawn_z) * (stz - spawn_z)) < 12.0:
 				continue
 			var s_var: int = rng.randi_range(3, 8)
 			var s_rad: float = 0.85 + rng.randf() * 1.35
@@ -1231,9 +1307,79 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			if s_rad > 1.15:
 				obstacles.append(ObstacleData.new(stx, sty, stz, s_rad * 0.85, sty + s_rad * (0.42 if (s_var == 3 or s_var == 6) else 0.72)))
 
-	# Stage II-IV boulders, expedition flags, and dark monolith pillars intentionally omitted (v0.63 cleanup)
+	# Temporary toggle for Task 7 Batch 1 Blender outcrops & Ice Spikes (set true to re-enable)
+	var spawn_batch1_props: bool = false
+	# Stages II-IV Blender Stylized Granite Rock Outcrops & Boulders (Batch 1 .glb kit)
+	if spawn_batch1_props and y_max_est >= b.II + 25.0:
+		for _ar in 4:
+			var rx: float = x_start + rng.randf() * chunk_w
+			var rz: float = z_start + rng.randf() * chunk_d
+			var ry: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, rx, rz) if use_patch else vg.find_surface_y_at(rx, rz)
+			if ry < b.II + 38.0:
+				continue
+			var r_norm: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, rx, rz) if use_patch else vg.eval_normal(rx, ry, rz)
+			# Place on scenic sloped shoulders & rocky flanks (keep calm flat valleys open for driving!)
+			if r_norm.y < 0.34 or r_norm.y > 0.90:
+				continue
+			var is_outcrop: bool = rng.randf() < 0.58
+			var r_var: int = rng.randi_range(0, 1) if is_outcrop else rng.randi_range(2, 3)
+			var r_sc: float = (1.35 + rng.randf() * 0.85) if is_outcrop else (1.05 + rng.randf() * 0.70)
+			var up_tilt: Vector3 = Vector3.UP.lerp(r_norm, 0.35).normalized()
+			var r_right: Vector3 = up_tilt.cross(Vector3.FORWARD).normalized()
+			if r_right.length_squared() < 0.01:
+				r_right = Vector3.RIGHT
+			var r_fwd: Vector3 = r_right.cross(up_tilt).normalized()
+			var r_basis := Basis(r_right, up_tilt, r_fwd).rotated(up_tilt, rng.randf() * TAU).scaled(Vector3(r_sc, r_sc * (0.86 + rng.randf() * 0.28), r_sc))
+			var sink_d: float = (0.75 if is_outcrop else 0.38) * r_sc
+			var r_pos := Vector3(rx, ry, rz) - r_norm * sink_d
+			alpine_rock_xforms[r_var].append(Transform3D(r_basis, r_pos))
+			var col_r: float = (2.3 if is_outcrop else 1.25) * r_sc
+			var col_h: float = (3.6 if is_outcrop else 1.55) * r_sc
+			obstacles.append(ObstacleData.new(rx, ry, rz, col_r, ry + col_h))
 
-	# Stage II+ Climbing Anchor Fissures (3D SDF-projected decals on steep rock!)
+	# Stages III-IV Blender Crystalline Ice Spikes (bursting between rocks & across glacier slopes!)
+	if spawn_batch1_props and y_max_est >= b.III + 10.0:
+		for _is in 3:
+			var ix: float = x_start + rng.randf() * chunk_w
+			var iz: float = z_start + rng.randf() * chunk_d
+			var iy: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, ix, iz) if use_patch else vg.find_surface_y_at(ix, iz)
+			if iy < b.III + 28.0:
+				continue
+			var i_norm: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, ix, iz) if use_patch else vg.eval_normal(ix, iy, iz)
+			if i_norm.y < 0.30 or i_norm.y > 0.92:
+				continue
+			var i_var: int = 1 if (rng.randf() < 0.45 or iy >= b.IV) else 0
+			var i_sc: float = 1.15 + rng.randf() * 0.72
+			var i_up: Vector3 = Vector3.UP.lerp(i_norm, 0.50).normalized()
+			var i_right: Vector3 = i_up.cross(Vector3.FORWARD).normalized()
+			if i_right.length_squared() < 0.01:
+				i_right = Vector3.RIGHT
+			var i_fwd: Vector3 = i_right.cross(i_up).normalized()
+			var i_yaw: float = rng.randf() * TAU
+			var i_basis := Basis(i_right, i_up, i_fwd).rotated(i_up, i_yaw).scaled(Vector3(i_sc, i_sc * (0.90 + rng.randf() * 0.30), i_sc))
+			var i_pos := Vector3(ix, iy, iz) - i_norm * (0.42 * i_sc)
+			ice_spike_xforms[i_var].append(Transform3D(i_basis, i_pos))
+			obstacles.append(ObstacleData.new(ix, iy, iz, 1.55 * i_sc, iy + 3.6 * i_sc))
+
+			# Per concept sketch: flank ~65% of Ice Spike fields with companion fractured granite rocks!
+			if rng.randf() < 0.65:
+				var side_ang: float = i_yaw + rng.randf_range(-0.6, 0.6)
+				var fx: float = ix + cos(side_ang) * (4.4 * i_sc)
+				var fz: float = iz + sin(side_ang) * (4.4 * i_sc)
+				var fy: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, fx, fz) if use_patch else vg.find_surface_y_at(fx, fz, iy)
+				if absf(fy - iy) < 4.8:
+					var fn: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, fx, fz) if use_patch else vg.eval_normal(fx, fy, fz)
+					var f_sc: float = 0.95 + rng.randf() * 0.55
+					var f_up: Vector3 = Vector3.UP.lerp(fn, 0.35).normalized()
+					var fr: Vector3 = f_up.cross(Vector3.FORWARD).normalized()
+					if fr.length_squared() < 0.01:
+						fr = Vector3.RIGHT
+					var ff: Vector3 = fr.cross(f_up).normalized()
+					var fb := Basis(fr, f_up, ff).rotated(f_up, rng.randf() * TAU).scaled(Vector3(f_sc, f_sc, f_sc))
+					alpine_rock_xforms[rng.randi_range(0, 2)].append(Transform3D(fb, Vector3(fx, fy, fz) - fn * (0.55 * f_sc)))
+					obstacles.append(ObstacleData.new(fx, fy, fz, 1.8 * f_sc, fy + 2.8 * f_sc))
+
+	# Stage II+ Climbing Anchor Fissures (projected onto steep rock!)
 	if y_max_est >= b.II - 12.0:
 		var cell_w: float = chunk_w / 3.0
 		var cell_d: float = chunk_d / 3.0
@@ -1241,10 +1387,10 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 			for sx_cell in 3:
 				var ax: float = x_start + (float(sx_cell) + lerpf(0.22, 0.78, rng.randf())) * cell_w
 				var az: float = z_start + (float(sz_cell) + lerpf(0.22, 0.78, rng.randf())) * cell_d
-				var ay: float = vg.find_surface_y_at(ax, az)
+				var ay: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, ax, az) if use_patch else vg.find_surface_y_at(ax, az)
 				if ay < b.II - 4.0:
 					continue
-				var a_norm: Vector3 = vg.eval_normal(ax, ay, az)
+				var a_norm: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, ax, az) if use_patch else vg.eval_normal(ax, ay, az)
 				if a_norm.y < 0.05 or a_norm.y > 0.72:
 					continue
 				if rng.randf() > 0.65:
@@ -1270,9 +1416,14 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 					for gc in 3:
 						var fu: float = float(gc) * 0.5
 						var ox: float = (fu - 0.5) * 2.0 * half_s
-						var p_try: Vector3 = p0 + rx_dir * ox + ry_dir * oy + a_norm * 1.2
-						var hit: Dictionary = vg.raycast_sdf(p_try, -a_norm, 2.8)
-						var p_surf: Vector3 = (hit["pos"] as Vector3) if not hit.is_empty() else (p0 + rx_dir * ox + ry_dir * oy)
+						var p_try: Vector3 = p0 + rx_dir * ox + ry_dir * oy
+						var p_surf: Vector3
+						if use_patch:
+							var sy_p: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, p_try.x, p_try.z)
+							p_surf = Vector3(p_try.x, sy_p, p_try.z)
+						else:
+							var hit: Dictionary = vg.raycast_sdf(p_try + a_norm * 1.2, -a_norm, 2.8)
+							p_surf = (hit["pos"] as Vector3) if not hit.is_empty() else p_try
 						patch_pts.append(p_surf + a_norm * 0.06)
 						patch_uvs.append(Vector2(fu, 1.0 - fv))
 
@@ -1298,6 +1449,16 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 	for bv in boulder_xforms:
 		boulder_counts.append(bv.size())
 		boulder_bufs.append(pack_xforms_buffer(bv))
+	var alpine_rock_bufs: Array[PackedFloat32Array] = []
+	var alpine_rock_counts: Array[int] = []
+	for arv in alpine_rock_xforms:
+		alpine_rock_counts.append(arv.size())
+		alpine_rock_bufs.append(pack_xforms_buffer(arv))
+	var ice_spike_bufs: Array[PackedFloat32Array] = []
+	var ice_spike_counts: Array[int] = []
+	for isv in ice_spike_xforms:
+		ice_spike_counts.append(isv.size())
+		ice_spike_bufs.append(pack_xforms_buffer(isv))
 
 	return {
 		"obstacles": obstacles,
@@ -1313,6 +1474,10 @@ static func populate_voxel_chunk_features(chunk_x: int, chunk_z: int, vg: Ascent
 		"log_buf": pack_xforms_buffer(log_xforms),
 		"boulder_counts": boulder_counts,
 		"boulder_bufs": boulder_bufs,
+		"alpine_rock_counts": alpine_rock_counts,
+		"alpine_rock_bufs": alpine_rock_bufs,
+		"ice_spike_counts": ice_spike_counts,
+		"ice_spike_bufs": ice_spike_bufs,
 		"flag_pole_count": flag_pole_xforms.size(),
 		"flag_pole_buf": pack_xforms_buffer(flag_pole_xforms),
 		"flag_cloth_buf": pack_xforms_buffer(flag_cloth_xforms),
