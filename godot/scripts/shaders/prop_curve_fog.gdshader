@@ -62,6 +62,28 @@ float fog_noise2d(vec2 p) {
 	);
 }
 
+float bayer4(vec2 p) {
+	int ix = int(mod(floor(p.x), 4.0));
+	int iy = int(mod(floor(p.y), 4.0));
+	int idx = iy * 4 + ix;
+	if (idx == 0) return 0.03125;
+	if (idx == 1) return 0.53125;
+	if (idx == 2) return 0.15625;
+	if (idx == 3) return 0.65625;
+	if (idx == 4) return 0.78125;
+	if (idx == 5) return 0.28125;
+	if (idx == 6) return 0.90625;
+	if (idx == 7) return 0.40625;
+	if (idx == 8) return 0.21875;
+	if (idx == 9) return 0.71875;
+	if (idx == 10) return 0.09375;
+	if (idx == 11) return 0.59375;
+	if (idx == 12) return 0.96875;
+	if (idx == 13) return 0.46875;
+	if (idx == 14) return 0.84375;
+	return 0.34375;
+}
+
 void vertex() {
 	v_local_y = VERTEX.y;
 	v_raw_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -71,36 +93,64 @@ void vertex() {
 }
 
 void fragment() {
+	vec3 cam_to_frag_early = v_raw_world_pos - u_cam_pos;
+	float cam_dist_early = length(cam_to_frag_early);
+	if (u_prop_fade_end < 50000.0 && cam_dist_early > u_prop_fade_start) {
+		float fade_t = smoothstep(u_prop_fade_start, u_prop_fade_end, cam_dist_early);
+		if (fade_t > 0.001 && bayer4(FRAGCOORD.xy) < fade_t) {
+			discard;
+		}
+	}
+
 	vec3 base_col = u_albedo * COLOR.rgb;
 	float rough_val = u_roughness;
 	if (u_terrain_rock_match > 0.5) {
-		float true_wy = v_raw_world_pos.y + g_world_origin.y;
+		vec3 true_p = v_raw_world_pos + g_world_origin;
+		float true_wy = true_p.y;
 		float s1_m = 1.0 - smoothstep(g_stage2_y - 24.0, g_stage2_y + 24.0, true_wy);
 		float s3_m = smoothstep(g_stage3_y - 110.0, g_stage3_y + 130.0, true_wy);
 		float s4_m = smoothstep(g_stage4_y - 75.0, g_stage4_y + 90.0, true_wy);
 
-		vec3 s1_rock = mix(vec3(0.118, 0.116, 0.108), vec3(0.168, 0.162, 0.150), smoothstep(0.35, 0.80, v_world_norm.y));
-		vec3 s2_rock = mix(vec3(0.095, 0.100, 0.114), vec3(0.210, 0.200, 0.186), smoothstep(0.38, 0.82, v_world_norm.y));
-		vec3 s3_rock = mix(vec3(0.084, 0.098, 0.128), vec3(0.188, 0.205, 0.232), smoothstep(0.38, 0.82, v_world_norm.y));
-		vec3 s4_rock = mix(vec3(0.058, 0.070, 0.098), vec3(0.138, 0.155, 0.192), smoothstep(0.38, 0.82, v_world_norm.y));
+		// Decode baked Firewatch/Over-the-Hill masks from vertex color (R=bevel catch, G=AO, B=slab tone)
+		float bevel_hi = COLOR.r;
+		float rock_ao = clamp(COLOR.g, 0.25, 1.0);
+		float slab_var = COLOR.b;
+
+		// Stylized painterly world-space rock strata & broad planar value variation (zero UV seams!)
+		float strata = fog_noise2d(vec2(true_p.x * 0.075 + true_p.z * 0.075, true_p.y * 0.38));
+		float painter_n = fog_noise2d(true_p.xz * 0.048 + vec2(true_p.y * 0.03, -true_p.y * 0.02));
+		float up_lit = smoothstep(0.32, 0.82, v_world_norm.y);
+
+		// Harmonious mid-value palettes per stage (matched 1:1 to terrain lighting — zero chalky grey or black pimples!)
+		vec3 s1_rock = mix(vec3(0.095, 0.094, 0.086), vec3(0.158, 0.152, 0.138), up_lit);
+		vec3 s2_rock = mix(vec3(0.102, 0.105, 0.116), vec3(0.208, 0.198, 0.184), up_lit);
+		vec3 s3_rock = mix(vec3(0.140, 0.168, 0.218), vec3(0.228, 0.256, 0.305), up_lit);
+		vec3 s4_rock = mix(vec3(0.108, 0.135, 0.196), vec3(0.188, 0.218, 0.286), up_lit);
 		vec3 match_col = mix(mix(mix(s2_rock, s3_rock, s3_m), s4_rock, s4_m), s1_rock, s1_m);
 
-		// Preserve subtle faceted rock shading from mesh vertex colors
-		float vc_lum = dot(COLOR.rgb, vec3(0.299, 0.587, 0.114));
-		match_col *= mix(0.84, 1.16, clamp(vc_lum, 0.0, 1.0));
+		// Apply crisp bevel rim highlight, painterly strata, slab separation & crevice/base AO
+		match_col *= mix(0.90, 1.24, smoothstep(0.56, 0.98, bevel_hi));
+		match_col *= mix(0.88, 1.12, slab_var);
+		match_col *= mix(0.90, 1.09, strata * 0.65 + painter_n * 0.35);
+		match_col *= mix(0.62, 1.0, rock_ao);
+		match_col *= mix(0.76, 1.0, smoothstep(-0.15, 0.55, v_local_y));
 
-		// Stage I moss cap on upward-facing forest rock tops
-		float s1_moss = s1_m * smoothstep(0.42, 0.78, v_world_norm.y);
-		match_col = mix(match_col, vec3(0.112, 0.162, 0.084), s1_moss * 0.72);
+		// Stage I lush stylized alpine moss draping over tops AND upper shoulder bevels (clearly visible from ground eye-level!)
+		float moss_patch = fog_noise2d(true_p.xz * 0.38 + vec2(true_p.y * 0.28, -true_p.y * 0.22));
+		float s1_top_moss = smoothstep(0.36, 0.58, v_world_norm.y + (moss_patch - 0.5) * 0.22);
+		float s1_drape = smoothstep(0.22, 0.52, v_world_norm.y) * smoothstep(0.45, 1.35, v_local_y) * smoothstep(0.36, 0.70, moss_patch);
+		float s1_moss = s1_m * clamp(max(s1_top_moss, s1_drape * 0.85), 0.0, 1.0);
+		vec3 moss_col = mix(vec3(0.068, 0.128, 0.052), vec3(0.118, 0.188, 0.074), moss_patch);
+		match_col = mix(match_col, moss_col, s1_moss * 0.92);
+		rough_val = mix(rough_val, 0.94, s1_moss * 0.7);
 
-		// Stage III-IV snow dusting on upward-facing ledges
-		float s3_snow = smoothstep(g_stage3_y + 40.0, g_stage3_y + 260.0, true_wy);
-		float up_snow = smoothstep(0.54, 0.82, v_world_norm.y) * s3_snow;
-		match_col = mix(match_col, vec3(0.80, 0.85, 0.93), up_snow * 0.82);
-		rough_val = mix(rough_val, 0.76, up_snow * 0.6);
+		// Stage III-IV crisp sculpted Over-the-Hill snow cap blanketing flat upper shelves!
+		float s3_snow = smoothstep(g_stage3_y + 15.0, g_stage3_y + 210.0, true_wy);
+		float up_snow = smoothstep(0.50, 0.64, v_world_norm.y + (painter_n - 0.5) * 0.10) * s3_snow;
+		vec3 snow_cap_col = mix(vec3(0.84, 0.89, 0.96), vec3(0.78, 0.85, 0.95), s4_m);
+		match_col = mix(match_col, snow_cap_col, up_snow * 0.94);
+		rough_val = mix(rough_val, 0.72, up_snow * 0.75);
 
-		// Grounded contact AO at base so rocks feel solidly seated in terrain
-		match_col *= mix(0.72, 1.0, smoothstep(-0.08, 0.42, v_local_y));
 		base_col = match_col;
 	} else if (u_snow_cap_y < 50000.0) {
 		float true_wy = v_raw_world_pos.y + g_world_origin.y;
@@ -154,7 +204,7 @@ void fragment() {
 	float final_fog = clamp(max(max(base_fog, horizon_fog), below_cloud_veil), 0.0, 1.0);
 	if (u_prop_fade_end < 50000.0) {
 		float pf = smoothstep(u_prop_fade_start, u_prop_fade_end, cam_dist);
-		final_fog = max(final_fog, pf);
+		final_fog = max(final_fog, pf * 0.65);
 	}
 
 	vec3 view_dir = normalize(cam_to_frag);

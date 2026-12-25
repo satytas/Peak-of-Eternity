@@ -248,17 +248,19 @@ func _init_resources() -> void:
 	flag_pole_mesh = AscentPropMeshes.build_flag_pole_mesh()
 	flag_pennant_mesh = AscentPropMeshes.build_flag_pennant_mesh()
 
-	# Load Blender Task 7 Batch 1 stylized .glb alpine rock outcrops & glacial ice spikes
+	# Load Firewatch / Over-the-Hill chiseled beveled rock & cliff architecture kit
 	s1_boulder_meshes = [
-		_load_glb_mesh("res://assets/models/s1_mossy_boulder_a.glb"),
-		_load_glb_mesh("res://assets/models/s1_mossy_boulder_b.glb"),
-		_load_glb_mesh("res://assets/models/s1_mossy_boulder_c.glb"),
+		_load_glb_mesh("res://assets/models/boulder_block_a.glb"),
+		_load_glb_mesh("res://assets/models/boulder_block_b.glb"),
+		_load_glb_mesh("res://assets/models/boulder_cluster_low.glb"),
 	]
 	alpine_rock_meshes = [
-		_load_glb_mesh("res://assets/models/alpine_granite_outcrop_a.glb"),
-		_load_glb_mesh("res://assets/models/alpine_granite_outcrop_b.glb"),
-		_load_glb_mesh("res://assets/models/alpine_granite_boulder_a.glb"),
-		_load_glb_mesh("res://assets/models/alpine_granite_boulder_b.glb"),
+		_load_glb_mesh("res://assets/models/cliff_wall_slab_a.glb"),
+		_load_glb_mesh("res://assets/models/cliff_wall_slab_b.glb"),
+		_load_glb_mesh("res://assets/models/cliff_stack_tower.glb"),
+		_load_glb_mesh("res://assets/models/boulder_block_a.glb"),
+		_load_glb_mesh("res://assets/models/boulder_block_b.glb"),
+		_load_glb_mesh("res://assets/models/boulder_cluster_low.glb"),
 	]
 	ice_spike_meshes = [
 		_load_glb_mesh("res://assets/models/ice_spikes_cluster_a.glb"),
@@ -1041,7 +1043,7 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 		var ar_cnt: int = int(ar_counts[v_idx])
 		if ar_cnt > 0 and alpine_rock_meshes[v_idx] != null:
 			var ar_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(alpine_rock_meshes[v_idx], alpine_rock_mat, ar_cnt, ar_bufs[v_idx], true)
-			_set_vis_range(ar_inst, 0.0, 660.0)
+			_set_vis_range(ar_inst, 0.0, 680.0)
 			group.add_child(ar_inst)
 
 	var is_counts: Array = payload.get("ice_spike_counts", [])
@@ -1180,9 +1182,9 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		_pending_payloads.clear()
 		_queue_mutex.unlock()
 	var near_prop_dist: float = clampf(settings.render_distance * 0.44, 280.0, 420.0)
-	var rock_prop_dist: float = minf(settings.render_distance * 0.72, 680.0)
-	var prop_fade_s: float = minf(settings.render_distance * 0.50, 460.0)
-	var prop_fade_e: float = minf(settings.render_distance * 0.66, 620.0)
+	var rock_prop_dist: float = minf(settings.render_distance * 0.74, 720.0)
+	var prop_fade_s: float = minf(settings.render_distance * 0.56, 540.0)
+	var prop_fade_e: float = minf(settings.render_distance * 0.67, 650.0)
 	for pm in [boulder_mat, alpine_rock_mat, ice_spike_mat, prop_vcol_mat]:
 		if pm != null:
 			pm.set_shader_parameter("u_prop_fade_start", prop_fade_s)
@@ -1215,17 +1217,19 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 			if cz_c > 4:
 				continue
 			var mid_dz: float = (float(cz_c) + 0.5) * CHUNK_D - ref_z
-			# Pre-check row elevation band once per cz_c: only Stage I / I->II forest rows stream far trees;
-			# Stages II-IV have zero trees/grass so they stream full rock/ice chunks out to rock_prop_dist!
+			# Pre-check row elevation band once per cz_c:
+			# Any Stage II-IV row streams full cliff/boulder formations out to rock_prop_dist (680m) so Bayer dither dissolves invisibly!
 			var row_y_min_est: float = voxel_gen.compute_base_y((float(cz_c) + 1.0) * CHUNK_D) - 65.0
+			var row_y_max_est: float = voxel_gen.compute_base_y(float(cz_c) * CHUNK_D) + 65.0
 			var row_has_forest: bool = row_y_min_est < forest_y_ceil
+			var row_has_rocks: bool = row_y_max_est >= (bounds.II - 30.0)
 			for dx in range(-rad, rad + 1):
 				var cx_c: int = cur_cx + dx
 				var mid_dx: float = (float(cx_c) + 0.5) * CHUNK_W - px
 				var d_sq: float = mid_dx * mid_dx + mid_dz * mid_dz
 				var is_near: bool = (d_sq <= near_d_sq) or (absi(dx) <= 1 and absi(dz) <= 1)
 				if not is_near:
-					if (not row_has_forest) and (d_sq <= rock_d_sq):
+					if row_has_rocks and (d_sq <= rock_d_sq):
 						is_near = true
 					elif (not row_has_forest) or (d_sq > far_d_sq):
 						continue
@@ -1279,7 +1283,7 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 	_queue_mutex.unlock()
 
 	var prop_commit_start_us: int = Time.get_ticks_usec()
-	var max_prop_commits: int = 24 if instant else 6
+	var max_prop_commits: int = 24 if instant else 10
 	var committed: int = 0
 	for rk in ready_keys:
 		if committed >= max_prop_commits:
