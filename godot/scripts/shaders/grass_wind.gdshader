@@ -3,6 +3,7 @@ render_mode blend_mix, depth_draw_opaque, cull_disabled, diffuse_burley, specula
 
 uniform float u_wind_strength = 0.22;
 uniform float u_roughness = 0.85;
+uniform float u_alpine_tussock = 0.0;
 
 uniform vec3 u_cam_pos = vec3(0.0);
 uniform vec2 u_cam_right = vec2(1.0, 0.0);
@@ -109,10 +110,19 @@ void fragment() {
 	vec3 blade_col = mix(patch_col * 0.84, mix(patch_col, frosted_sedge, 0.30) * 1.16, v_blade_var);
 	vec3 col = COLOR.rgb * blade_col;
 
-	// Subtle chilly alpine white/pale-blue meadow flowers on ~4% of tips
+	// Subtle chilly alpine white/pale-blue meadow flowers on ~4% of tips (Stage I only)
 	float tip_mask = smoothstep(0.84, 0.99, UV.y);
-	float flower_chance = step(0.958, v_blade_var) * tip_mask * (0.4 + 0.6 * v_spot_sage);
+	float flower_chance = step(0.958, v_blade_var) * tip_mask * (0.4 + 0.6 * v_spot_sage) * (1.0 - u_alpine_tussock);
 	col = mix(col, vec3(0.76, 0.84, 0.92), flower_chance * 0.72);
+
+	// Stage II sheltered boulder-base golden-olive alpine cushion tussock palette (muted & grounded — ZERO neon green!)
+	if (u_alpine_tussock > 0.5) {
+		vec3 tuss_root = vec3(0.115, 0.112, 0.082);
+		vec3 tuss_olive = vec3(0.148, 0.164, 0.106);
+		vec3 tuss_straw = vec3(0.245, 0.222, 0.148);
+		vec3 tuss_mid = mix(tuss_olive, tuss_straw, clamp(v_spot_gold * 0.65 + v_blade_var * 0.35, 0.0, 1.0));
+		col = mix(tuss_root, tuss_mid, smoothstep(0.05, 0.88, UV.y)) * (0.85 + 0.30 * v_blade_var);
+	}
 
 	ALBEDO = col;
 	ROUGHNESS = u_roughness;

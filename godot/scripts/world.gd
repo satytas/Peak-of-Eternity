@@ -38,6 +38,7 @@ var pine_mat: ShaderMaterial
 var snag_mat: ShaderMaterial
 var shrub_mat: ShaderMaterial
 var grass_mat: ShaderMaterial
+var alpine_tussock_mat: ShaderMaterial
 var log_mat: ShaderMaterial
 var ruin_mat: ShaderMaterial
 var flag_mat: ShaderMaterial
@@ -173,6 +174,12 @@ func _init_resources() -> void:
 	grass_mat.set_shader_parameter("u_roughness", 0.85)
 	grass_mat.set_shader_parameter("u_wind_strength", 0.24)
 
+	alpine_tussock_mat = ShaderMaterial.new()
+	alpine_tussock_mat.shader = _grass_shader
+	alpine_tussock_mat.set_shader_parameter("u_roughness", 0.90)
+	alpine_tussock_mat.set_shader_parameter("u_wind_strength", 0.26)
+	alpine_tussock_mat.set_shader_parameter("u_alpine_tussock", 1.0)
+
 	ruin_mat = _make_prop_mat(Color.html("#363c48"), 0.86, 0.0)
 	flag_mat = _make_prop_mat(Color.html("#b8332a"), 0.80, 0.0)
 
@@ -192,8 +199,14 @@ func _init_resources() -> void:
 	if settings != null:
 		alpine_rock_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
-	ice_spike_mat = _make_prop_mat(Color(0.68, 0.80, 0.90), 0.24, 0.02)
-	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.26)
+	ice_spike_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.34, 0.0)
+	ice_spike_mat.set_shader_parameter("u_terrain_rock_match", 1.0)
+	ice_spike_mat.set_shader_parameter("u_apron_blend", 1.0)
+	ice_spike_mat.set_shader_parameter("u_glacier_ice", 1.0)
+	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.0)
+	ice_spike_mat.set_shader_parameter("u_detail_tex", terrain_texs["detail"])
+	if settings != null:
+		ice_spike_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 	prop_vcol_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.04)
 	prop_vcol_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
 
@@ -208,6 +221,7 @@ func _init_resources() -> void:
 		snag_mat,
 		shrub_mat,
 		grass_mat,
+		alpine_tussock_mat,
 		log_mat,
 		ruin_mat,
 		flag_mat,
@@ -259,15 +273,20 @@ func _init_resources() -> void:
 		_load_glb_mesh("res://assets/models/boulder_cluster_low.glb"),
 	]
 	alpine_rock_meshes = [
-		_load_glb_mesh("res://assets/models/erratic_mega_a.glb"),
-		_load_glb_mesh("res://assets/models/erratic_mega_b.glb"),
-		_load_glb_mesh("res://assets/models/erratic_mega_c.glb"),
-		_load_glb_mesh("res://assets/models/erratic_companion.glb"),
-		_load_glb_mesh("res://assets/models/erratic_scree_cluster.glb"),
+		_load_glb_mesh("res://assets/models/erratic_mega_a.glb"),           # 0: Whaleback split monolith
+		_load_glb_mesh("res://assets/models/erratic_mega_b.glb"),           # 1: Frost-split twin erratic
+		_load_glb_mesh("res://assets/models/erratic_mega_c.glb"),           # 2: Tiered alpine bedrock shelf
+		_load_glb_mesh("res://assets/models/erratic_companion.glb"),        # 3: Heavy companion boulder
+		_load_glb_mesh("res://assets/models/erratic_scree_cluster.glb"),    # 4: Embedded talus/scree cluster
+		_load_glb_mesh("res://assets/models/erratic_flat_slab.glb"),        # 5: Wide flat stratified bedrock table
+		_load_glb_mesh("res://assets/models/erratic_lone_monolith.glb"),    # 6: Iconic solitary glacial erratic
+		_load_glb_mesh("res://assets/models/erratic_slope_outcrop_a.glb"),  # 7: Thick slope-embedded mountainside shoulder
+		_load_glb_mesh("res://assets/models/erratic_slope_outcrop_b.glb"),  # 8: Tiered double-shelf mountainside outcrop
+		_load_glb_mesh("res://assets/models/s2_stone_cairn.glb"),           # 9: Terrain-matched stacked alpine cairn
 	]
 	ice_spike_meshes = [
-		_load_glb_mesh("res://assets/models/ice_spikes_cluster_a.glb"),
-		_load_glb_mesh("res://assets/models/ice_spikes_cluster_b.glb"),
+		_load_glb_mesh("res://assets/models/alpine_ice_shelf_a.glb"),       # 0: Broad wind-fluted glacier blue-ice lens
+		_load_glb_mesh("res://assets/models/alpine_ice_shelf_b.glb"),       # 1: Stepped wind-carved glacier ice terrace
 	]
 	# World-alive Stages I-IV stylized .glb prop kit (vertex-colored single-draw-call MultiMeshes)
 	extra_prop_meshes = [
@@ -283,6 +302,8 @@ func _init_resources() -> void:
 		_load_glb_mesh("res://assets/models/s3_torn_tent.glb"),        # 9
 		_load_glb_mesh("res://assets/models/s4_prayer_flags.glb"),     # 10
 		_load_glb_mesh("res://assets/models/s4_stone_monolith.glb"),   # 11
+		_load_glb_mesh("res://assets/models/s2_krummholz_snag_a.glb"), # 12: Wind-sculpted bleached alpine timber snag
+		_load_glb_mesh("res://assets/models/s2_krummholz_snag_b.glb"), # 13: Twin-forked weathered deadwood snag
 	]
 
 
@@ -482,6 +503,8 @@ func _sync_terrain_shader_uniforms() -> void:
 		terrain_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 	if alpine_rock_mat != null and settings != null:
 		alpine_rock_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
+	if ice_spike_mat != null and settings != null:
+		ice_spike_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 
 
 const VOXEL_SCALE: float = 2.25
@@ -1021,6 +1044,13 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 		g_inst.extra_cull_margin = 4.0
 		_set_vis_range(g_inst, 0.0, GRASS_VIS_DIST)
 		group.add_child(g_inst)
+
+	var tuss_cnt: int = int(payload.get("tussock_count", 0))
+	if tuss_cnt > 0:
+		var t_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(grass_mesh, alpine_tussock_mat, tuss_cnt, payload["tussock_buf"], false)
+		t_inst.extra_cull_margin = 4.0
+		_set_vis_range(t_inst, 0.0, GRASS_VIS_DIST)
+		group.add_child(t_inst)
 
 	var log_cnt: int = int(payload["log_count"])
 	if log_cnt > 0:

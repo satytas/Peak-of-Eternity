@@ -8,6 +8,7 @@ uniform float u_snow_cap_y = 99999.0;
 uniform float u_ice_rim = 0.0;
 uniform float u_terrain_rock_match = 0.0;
 uniform float u_apron_blend = 0.0;
+uniform float u_glacier_ice = 0.0;
 uniform vec4 u_stage_snow = vec4(0.0, 0.0, 0.55, 0.60);
 uniform sampler2D u_detail_tex : filter_linear_mipmap, repeat_enable;
 uniform float u_prop_fade_start = 99999.0;
@@ -209,6 +210,17 @@ void fragment() {
 		match_col *= mix(0.88, 1.28, smoothstep(0.56, 0.98, bevel_hi));
 		match_col *= mix(0.84, 1.14, slab_var);
 
+		if (u_glacier_ice > 0.5) {
+			// Broad wind-fluted Stage III glacial blue-ice shelves (rich authentic glacier blue-teal, ZERO neon glow!)
+			vec3 ice_deep = vec3(0.16, 0.39, 0.65);
+			vec3 ice_mid = vec3(0.36, 0.62, 0.84);
+			vec3 ice_frost = vec3(0.68, 0.82, 0.93);
+			vec3 ice_col = mix(ice_deep, ice_mid, smoothstep(0.18, 0.72, ny) * 0.65 + rock_strata_band * 0.35);
+			ice_col = mix(ice_col, ice_frost, smoothstep(0.58, 0.98, bevel_hi) * 0.58);
+			ice_col *= mix(0.88, 1.12, slab_var);
+			match_col = ice_col;
+		}
+
 		// Matching triplanar granite mineral grain from shared terrain detail texture
 		float tex_on = clamp(g_terrain_tex_enabled, 0.0, 1.0);
 		float det_fade = (1.0 - smoothstep(26.0, 210.0, cam_dist_early)) * smoothstep(2.0, 7.5, cam_dist_early) * tex_on;
@@ -276,8 +288,13 @@ void fragment() {
 		out_wn = normalize(mix(out_wn, vec3(0.0, 1.0, 0.0), base_melt * base_melt * 0.36));
 
 		float total_snow = clamp(max(snow_on_ledge, base_melt * snow_on_ground), 0.0, 1.0);
-		rough_val = mix(0.90, 0.82, total_snow);
-		spec_val = 0.20;
+		if (u_glacier_ice > 0.5) {
+			rough_val = mix(0.32, 0.82, total_snow);
+			spec_val = mix(0.38, 0.20, total_snow);
+		} else {
+			rough_val = mix(0.90, 0.82, total_snow);
+			spec_val = 0.20;
+		}
 		base_col = match_col;
 	} else if (u_terrain_rock_match > 0.5) {
 		vec3 true_p = v_raw_world_pos + g_world_origin;

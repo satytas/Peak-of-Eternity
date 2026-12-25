@@ -4,7 +4,7 @@ extends Node3D
 
 const PARTICLE_COUNT: int = 420
 const FOREST_PARTICLE_COUNT: int = 160
-const BIRD_COUNT: int = 6
+const BIRD_COUNT: int = 10
 const STAR_COUNT: int = 600
 const CLOUD_LAYER_COUNT: int = 3
 const CLOUD_GRID_STEP: float = 14000.0 / 85.0
@@ -913,8 +913,8 @@ func update_atmosphere(
 			var f_sc: float = AscentMath.smoothstep_val(2.0, 4.2, d_lens_f)
 			f_mesh.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ONE * f_sc), fp))
 
-	# Stage I Circling Canopy Birds (wheel high above treetops, bank into thermals, fade out above Stage I)
-	var bird_vis: float = (1.0 - AscentMath.smoothstep_val(bounds.II - 4.0, bounds.II + 28.0, elev)) * (1.0 - storm_strength)
+	# Stage I & Stage II Circling Alpine Ravens / High-Altitude Mountain Eagles (wheel over valleys & ridges, fade before Stage III blizzards)
+	var bird_vis: float = (1.0 - AscentMath.smoothstep_val(bounds.III - 120.0, bounds.III + 10.0, elev)) * (1.0 - storm_strength)
 	bird_mat.albedo_color.a = bird_vis
 	if bird_vis <= 0.02:
 		birds_mm.visible = false
@@ -923,19 +923,21 @@ func update_atmosphere(
 		var b_mm := birds_mm.multimesh
 		for bi in BIRD_COUNT:
 			var bd: CircleBirdData = bird_data[bi]
-			var orbit_y: float = clampf(bd.orbit_y, 20.0, maxf(28.0, bounds.II - 4.0))
-			var anchor_x: float = rx + (fposmod(bd.off_x - px + 180.0, 360.0) - 180.0)
+			# First 6 stay anchored near Stage I canopy/treeline when low; above treeline all wheel high over Stage II alpine valleys!
+			var orbit_y: float = clampf(bd.orbit_y, 20.0, maxf(28.0, bounds.II - 4.0)) if (elev < bounds.II - 10.0 and bi < 6) else (elev + 16.0 + float(bi % 5) * 14.0)
+			var anchor_x: float = rx + (fposmod(bd.off_x - px + 220.0, 440.0) - 220.0)
 			var anchor_z: float = AscentTerrainGen.compute_base_mountain_z(orbit_y, settings.overall_steepness, bounds) - world_origin.z
 			var ang: float = bd.phase + time_sec * bd.speed
+			var rad_b: float = bd.radius * (1.45 if elev >= bounds.II else 1.0)
 			var b_pos := Vector3(
-				anchor_x + cos(ang) * bd.radius,
-				orbit_y - world_origin.y + bd.z_above_slope + sin(ang * 2.0 + bd.phase) * 2.6,
-				anchor_z + sin(ang) * bd.radius * 0.65
+				anchor_x + cos(ang) * rad_b,
+				orbit_y - world_origin.y + bd.z_above_slope + sin(ang * 2.0 + bd.phase) * 3.2,
+				anchor_z + sin(ang) * rad_b * 0.65
 			)
 			var vel_b := Vector3(
-				-sin(ang) * bd.radius * bd.speed,
-				cos(ang * 2.0 + bd.phase) * 5.2 * bd.speed,
-				cos(ang) * bd.radius * 0.65 * bd.speed
+				-sin(ang) * rad_b * bd.speed,
+				cos(ang * 2.0 + bd.phase) * 6.4 * bd.speed,
+				cos(ang) * rad_b * 0.65 * bd.speed
 			)
 			var fwd_b: Vector3 = vel_b.normalized() if vel_b.length_squared() > 0.0001 else Vector3.FORWARD
 			var z_ax: Vector3 = -fwd_b
