@@ -45,6 +45,7 @@ var fissure_mat: ShaderMaterial
 var distant_lod_mat: ShaderMaterial
 var alpine_rock_mat: ShaderMaterial
 var ice_spike_mat: ShaderMaterial
+var prop_vcol_mat: ShaderMaterial
 const ORIGIN_SNAP: float = 512.0
 
 var origin_x: float = 0.0
@@ -63,12 +64,13 @@ var _dlod_gen_id: int = 0
 var boulder_meshes: Array[ArrayMesh] = []
 var alpine_rock_meshes: Array[Mesh] = []
 var ice_spike_meshes: Array[Mesh] = []
+var extra_prop_meshes: Array[Mesh] = []
 var trunk_meshes: Array[ArrayMesh] = []
 var pine_foliage_meshes: Array[ArrayMesh] = []
 var pine_foliage_lod_meshes: Array[ArrayMesh] = []
 var snag_mesh: ArrayMesh
 var grass_mesh: ArrayMesh
-var log_mesh: ArrayMesh
+var log_mesh: Mesh
 var ruin_mesh: ArrayMesh
 var flag_pole_mesh: ArrayMesh
 var flag_pennant_mesh: ArrayMesh
@@ -182,15 +184,18 @@ func _init_resources() -> void:
 	distant_lod_mat.render_priority = 0
 
 	alpine_rock_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.0)
-	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 770.0)
+	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
 	ice_spike_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.16, 0.04)
 	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.65)
+	prop_vcol_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.04)
+	prop_vcol_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
 
 	shared_materials = [
 		terrain_mat,
 		boulder_mat,
 		alpine_rock_mat,
 		ice_spike_mat,
+		prop_vcol_mat,
 		trunk_mat,
 		pine_mat,
 		snag_mat,
@@ -234,7 +239,8 @@ func _init_resources() -> void:
 	]
 	snag_mesh = AscentPropMeshes.build_dead_snag_mesh()
 	grass_mesh = AscentPropMeshes.build_grass_tuft_mesh()
-	log_mesh = AscentPropMeshes.build_fallen_log_mesh()
+	var glb_log: Mesh = _load_glb_mesh("res://assets/models/s1_fallen_log.glb")
+	log_mesh = glb_log if glb_log != null else AscentPropMeshes.build_fallen_log_mesh()
 	ruin_mesh = AscentPropMeshes.build_monolith_mesh()
 	flag_pole_mesh = AscentPropMeshes.build_flag_pole_mesh()
 	flag_pennant_mesh = AscentPropMeshes.build_flag_pennant_mesh()
@@ -249,6 +255,21 @@ func _init_resources() -> void:
 	ice_spike_meshes = [
 		_load_glb_mesh("res://assets/models/ice_spikes_cluster_a.glb"),
 		_load_glb_mesh("res://assets/models/ice_spikes_cluster_b.glb"),
+	]
+	# World-alive Stages I-IV stylized .glb prop kit (vertex-colored single-draw-call MultiMeshes)
+	extra_prop_meshes = [
+		_load_glb_mesh("res://assets/models/s1_tree_stump.glb"),       # 0
+		_load_glb_mesh("res://assets/models/s1_trail_signpost.glb"),   # 1
+		_load_glb_mesh("res://assets/models/s1_alpine_fern.glb"),      # 2
+		_load_glb_mesh("res://assets/models/s2_stone_cairn.glb"),      # 3
+		_load_glb_mesh("res://assets/models/s2_marker_pole.glb"),      # 4
+		_load_glb_mesh("res://assets/models/s2_alpine_shrub.glb"),     # 5
+		_load_glb_mesh("res://assets/models/s2_abandoned_crate.glb"),  # 6
+		_load_glb_mesh("res://assets/models/s3_glacier_slab.glb"),     # 7
+		_load_glb_mesh("res://assets/models/s3_rescue_beacon.glb"),    # 8
+		_load_glb_mesh("res://assets/models/s3_torn_tent.glb"),        # 9
+		_load_glb_mesh("res://assets/models/s4_prayer_flags.glb"),     # 10
+		_load_glb_mesh("res://assets/models/s4_stone_monolith.glb"),   # 11
 	]
 
 
@@ -988,7 +1009,7 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 
 	var log_cnt: int = int(payload["log_count"])
 	if log_cnt > 0:
-		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(log_mesh, log_mat, log_cnt, payload["log_buf"]))
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(log_mesh, prop_vcol_mat, log_cnt, payload["log_buf"]))
 
 	var boulder_counts: Array = payload["boulder_counts"]
 	var boulder_bufs: Array = payload["boulder_bufs"]
@@ -1019,6 +1040,18 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 			var is_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(ice_spike_meshes[v_idx], ice_spike_mat, is_cnt, is_bufs[v_idx], true)
 			_set_vis_range(is_inst, 0.0, 290.0)
 			group.add_child(is_inst)
+
+	var ep_counts: Array = payload.get("extra_prop_counts", [])
+	var ep_bufs: Array = payload.get("extra_prop_bufs", [])
+	for v_idx in mini(ep_counts.size(), extra_prop_meshes.size()):
+		var ep_cnt: int = int(ep_counts[v_idx])
+		if ep_cnt > 0 and extra_prop_meshes[v_idx] != null:
+			var ep_mat: ShaderMaterial = ice_spike_mat if v_idx == 7 else prop_vcol_mat
+			var ep_shadow: bool = (v_idx != 2 and v_idx != 5)
+			var ep_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(extra_prop_meshes[v_idx], ep_mat, ep_cnt, ep_bufs[v_idx], ep_shadow)
+			var ep_vis: float = 165.0 if (v_idx == 0 or v_idx == 2 or v_idx == 5) else (240.0 if (v_idx <= 6) else 330.0)
+			_set_vis_range(ep_inst, 0.0, ep_vis)
+			group.add_child(ep_inst)
 
 	var fp_cnt: int = int(payload["flag_pole_count"])
 	if fp_cnt > 0:
