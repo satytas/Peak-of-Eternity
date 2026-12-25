@@ -1090,8 +1090,6 @@ func _build_start_overlay(root: Control) -> void:
 	vb.add_child(controls_box)
 	controls_box.add_child(_make_controls_grid())
 
-	vb.add_child(_make_stage_warp_row())
-
 	var btn_row := HBoxContainer.new()
 
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1183,13 +1181,6 @@ func _build_settings_panel(root: Control) -> void:
 
 	_render_page = _make_tab_scroll(tabs, "General")
 	_terrain_page = _make_tab_scroll(tabs, "Terrain Lab")
-
-	var stg_hdr := Label.new()
-	stg_hdr.text = "JUMP TO STAGE (OR KEYS 6–9)"
-	stg_hdr.add_theme_font_size_override("font_size", 11)
-	stg_hdr.add_theme_color_override("font_color", Color.html("#d4aa6a"))
-	_render_page.add_child(stg_hdr)
-	_render_page.add_child(_make_stage_warp_row())
 
 	var test_row := HBoxContainer.new()
 

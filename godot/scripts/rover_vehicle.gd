@@ -1877,9 +1877,9 @@ func _sample_wheels_and_normal(dt: float, world: MountainWorld) -> void:
 	var up_rate: float = minf(1.0, 48.0 * dt)
 	var down_rate: float = minf(1.0, 15.0 * dt)
 	var ny_hint: float = maxf(0.35, terrain_normal.y)
-	# Sample all 4 outer corner wheels EVERY frame (zero stale-frame lag on steep slopes!),
-	# and interpolate the 2 middle-axle wheels on 6x6 directly from the live front & rear corners!
-	var query_order: Array[int] = [0, 1, 4, 5, 2, 3]
+	# Sample all wheels directly every frame so 6x6 middle axle (Z=+0.6192, offset behind geometric midpoint)
+	# tracks the exact terrain surface instead of lifting high on uphill slopes!
+	var query_order: Array[int] = [0, 1, 2, 3, 4, 5]
 	if w_n != 6:
 		query_order = [0, 1, 2, 3]
 	var live_wy: Array[float] = [-INF, -INF, -INF, -INF, -INF, -INF]
@@ -1895,16 +1895,7 @@ func _sample_wheels_and_normal(dt: float, world: MountainWorld) -> void:
 		var wpy: float = pos_y + w_off_w.y
 		var wpz: float = pos_z + w_off_w.z
 		corner_pts[i] = w_off_w
-		var wy: float = -INF
-		if w_n == 6 and (i == 2 or i == 3):
-			var fl_idx: int = 0 if i == 2 else 1
-			var rl_idx: int = 4 if i == 2 else 5
-			if live_wy[fl_idx] > -INF and live_wy[rl_idx] > -INF:
-				wy = (live_wy[fl_idx] + live_wy[rl_idx]) * 0.5
-			else:
-				wy = world.query_wheel_height_fast(wpx, wpy, wpz, ny_hint)
-		else:
-			wy = world.query_wheel_height_fast(wpx, wpy, wpz, ny_hint)
+		var wy: float = world.query_wheel_height_fast(wpx, wpy, wpz, ny_hint)
 		live_wy[i] = wy
 		_wheel_cached_wy[i] = wy
 		if wy > -INF and absf(wy - wpy) < 1.55:

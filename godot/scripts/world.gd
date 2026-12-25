@@ -62,6 +62,7 @@ var _dlod_task_id: int = -1
 var _dlod_gen_id: int = 0
 
 var boulder_meshes: Array[ArrayMesh] = []
+var s1_boulder_meshes: Array[Mesh] = []
 var alpine_rock_meshes: Array[Mesh] = []
 var ice_spike_meshes: Array[Mesh] = []
 var extra_prop_meshes: Array[Mesh] = []
@@ -145,7 +146,8 @@ func _init_resources() -> void:
 	if settings != null:
 		terrain_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 
-	boulder_mat = _make_prop_mat(Color.html("#74716b"), 0.92, 0.0)
+	boulder_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.90, 0.0)
+	boulder_mat.set_shader_parameter("u_terrain_rock_match", 1.0)
 	trunk_mat = _make_prop_mat(Color.html("#6c5340"), 0.96, 0.0)
 	snag_mat = _make_prop_mat(Color.html("#948a7e"), 0.94, 0.0)
 	log_mat = _make_prop_mat(Color.html("#745a48"), 0.94, 0.0)
@@ -184,9 +186,10 @@ func _init_resources() -> void:
 	distant_lod_mat.render_priority = 0
 
 	alpine_rock_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.0)
+	alpine_rock_mat.set_shader_parameter("u_terrain_rock_match", 1.0)
 	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
-	ice_spike_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.16, 0.04)
-	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.65)
+	ice_spike_mat = _make_prop_mat(Color(0.68, 0.80, 0.90), 0.24, 0.02)
+	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.26)
 	prop_vcol_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.04)
 	prop_vcol_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
 
@@ -246,6 +249,11 @@ func _init_resources() -> void:
 	flag_pennant_mesh = AscentPropMeshes.build_flag_pennant_mesh()
 
 	# Load Blender Task 7 Batch 1 stylized .glb alpine rock outcrops & glacial ice spikes
+	s1_boulder_meshes = [
+		_load_glb_mesh("res://assets/models/s1_mossy_boulder_a.glb"),
+		_load_glb_mesh("res://assets/models/s1_mossy_boulder_b.glb"),
+		_load_glb_mesh("res://assets/models/s1_mossy_boulder_c.glb"),
+	]
 	alpine_rock_meshes = [
 		_load_glb_mesh("res://assets/models/alpine_granite_outcrop_a.glb"),
 		_load_glb_mesh("res://assets/models/alpine_granite_outcrop_b.glb"),
@@ -1017,10 +1025,14 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 		var b_cnt: int = int(boulder_counts[v_idx])
 		if b_cnt <= 0:
 			continue
-		var cast_s: bool = (v_idx <= 2 or v_idx == 5 or v_idx == 6 or v_idx == 7)
-		var b_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(boulder_meshes[v_idx], boulder_mat, b_cnt, boulder_bufs[v_idx], cast_s)
-		if v_idx == 3 or v_idx == 4 or v_idx == 8:
+		var use_s1_glb: bool = (v_idx < s1_boulder_meshes.size() and s1_boulder_meshes[v_idx] != null)
+		var b_mesh: Mesh = s1_boulder_meshes[v_idx] if use_s1_glb else boulder_meshes[v_idx]
+		var cast_s: bool = (use_s1_glb or v_idx <= 2 or v_idx == 5 or v_idx == 6 or v_idx == 7)
+		var b_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(b_mesh, boulder_mat, b_cnt, boulder_bufs[v_idx], cast_s)
+		if (not use_s1_glb) and (v_idx == 3 or v_idx == 4 or v_idx == 8):
 			_set_vis_range(b_inst, 0.0, SMALL_STONE_VIS_DIST)
+		else:
+			_set_vis_range(b_inst, 0.0, 420.0)
 		group.add_child(b_inst)
 
 	var ar_counts: Array = payload.get("alpine_rock_counts", [])
@@ -1029,7 +1041,7 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 		var ar_cnt: int = int(ar_counts[v_idx])
 		if ar_cnt > 0 and alpine_rock_meshes[v_idx] != null:
 			var ar_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(alpine_rock_meshes[v_idx], alpine_rock_mat, ar_cnt, ar_bufs[v_idx], true)
-			_set_vis_range(ar_inst, 0.0, 310.0 if v_idx <= 1 else 220.0)
+			_set_vis_range(ar_inst, 0.0, 660.0)
 			group.add_child(ar_inst)
 
 	var is_counts: Array = payload.get("ice_spike_counts", [])
@@ -1038,7 +1050,7 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 		var is_cnt: int = int(is_counts[v_idx])
 		if is_cnt > 0 and ice_spike_meshes[v_idx] != null:
 			var is_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(ice_spike_meshes[v_idx], ice_spike_mat, is_cnt, is_bufs[v_idx], true)
-			_set_vis_range(is_inst, 0.0, 290.0)
+			_set_vis_range(is_inst, 0.0, 660.0)
 			group.add_child(is_inst)
 
 	var ep_counts: Array = payload.get("extra_prop_counts", [])
@@ -1049,7 +1061,7 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 			var ep_mat: ShaderMaterial = ice_spike_mat if v_idx == 7 else prop_vcol_mat
 			var ep_shadow: bool = (v_idx != 2 and v_idx != 5)
 			var ep_inst: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(extra_prop_meshes[v_idx], ep_mat, ep_cnt, ep_bufs[v_idx], ep_shadow)
-			var ep_vis: float = 165.0 if (v_idx == 0 or v_idx == 2 or v_idx == 5) else (240.0 if (v_idx <= 6) else 330.0)
+			var ep_vis: float = 360.0 if (v_idx == 0 or v_idx == 1) else 660.0
 			_set_vis_range(ep_inst, 0.0, ep_vis)
 			group.add_child(ep_inst)
 
@@ -1168,10 +1180,17 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		_pending_payloads.clear()
 		_queue_mutex.unlock()
 	var near_prop_dist: float = clampf(settings.render_distance * 0.44, 280.0, 420.0)
+	var rock_prop_dist: float = minf(settings.render_distance * 0.72, 680.0)
+	var prop_fade_s: float = minf(settings.render_distance * 0.50, 460.0)
+	var prop_fade_e: float = minf(settings.render_distance * 0.66, 620.0)
+	for pm in [boulder_mat, alpine_rock_mat, ice_spike_mat, prop_vcol_mat]:
+		if pm != null:
+			pm.set_shader_parameter("u_prop_fade_start", prop_fade_s)
+			pm.set_shader_parameter("u_prop_fade_end", prop_fade_e)
 	var dy_above_forest: float = maxf(0.0, py - (bounds.II + 30.0))
 	var sphere_horiz_max: float = sqrt(maxf(0.0, pow(settings.render_distance * 0.88, 2.0) - dy_above_forest * dy_above_forest))
 	var far_forest_dist: float = minf(clampf(settings.render_distance * 0.84, 320.0, 840.0), maxf(near_prop_dist, sphere_horiz_max - 45.0))
-	var prop_dist: float = far_forest_dist
+	var prop_dist: float = maxf(far_forest_dist, rock_prop_dist)
 	var grid_changed: bool = (
 		instant
 		or cur_cx != _last_stream_cx
@@ -1184,10 +1203,11 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		_last_stream_cz = cur_cz
 		_last_stream_dist = prop_dist
 
-		var rad: int = clampi(int(ceilf(far_forest_dist / CHUNK_W)), 4, 12)
+		var rad: int = clampi(int(ceilf(prop_dist / CHUNK_W)), 4, 12)
 		var wanted: Dictionary = {}
 		var scored: Array[Dictionary] = []
 		var near_d_sq: float = near_prop_dist * near_prop_dist
+		var rock_d_sq: float = rock_prop_dist * rock_prop_dist
 		var far_d_sq: float = far_forest_dist * far_forest_dist
 		var forest_y_ceil: float = bounds.II + 92.0
 		for dz in range(-rad, rad + 1):
@@ -1195,15 +1215,19 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 			if cz_c > 4:
 				continue
 			var mid_dz: float = (float(cz_c) + 0.5) * CHUNK_D - ref_z
-			# Pre-check row elevation band once per cz_c: only Stage I / I->II forest rows stream trees past near_prop_dist!
-			var row_has_forest: bool = (voxel_gen.compute_base_y((float(cz_c) + 1.0) * CHUNK_D) - 65.0) < forest_y_ceil
+			# Pre-check row elevation band once per cz_c: only Stage I / I->II forest rows stream far trees;
+			# Stages II-IV have zero trees/grass so they stream full rock/ice chunks out to rock_prop_dist!
+			var row_y_min_est: float = voxel_gen.compute_base_y((float(cz_c) + 1.0) * CHUNK_D) - 65.0
+			var row_has_forest: bool = row_y_min_est < forest_y_ceil
 			for dx in range(-rad, rad + 1):
 				var cx_c: int = cur_cx + dx
 				var mid_dx: float = (float(cx_c) + 0.5) * CHUNK_W - px
 				var d_sq: float = mid_dx * mid_dx + mid_dz * mid_dz
 				var is_near: bool = (d_sq <= near_d_sq) or (absi(dx) <= 1 and absi(dz) <= 1)
 				if not is_near:
-					if (not row_has_forest) or (d_sq > far_d_sq):
+					if (not row_has_forest) and (d_sq <= rock_d_sq):
+						is_near = true
+					elif (not row_has_forest) or (d_sq > far_d_sq):
 						continue
 				var key := Vector2i(cx_c, cz_c)
 				wanted[key] = not is_near # true => far_only lightweight tree vista chunk; false => full near detail chunk

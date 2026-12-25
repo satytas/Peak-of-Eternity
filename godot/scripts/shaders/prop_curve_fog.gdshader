@@ -6,6 +6,9 @@ uniform float u_roughness = 0.9;
 uniform float u_metallic = 0.0;
 uniform float u_snow_cap_y = 99999.0;
 uniform float u_ice_rim = 0.0;
+uniform float u_terrain_rock_match = 0.0;
+uniform float u_prop_fade_start = 99999.0;
+uniform float u_prop_fade_end = 99999.0;
 
 uniform vec3 u_cam_pos = vec3(0.0);
 uniform vec2 u_cam_right = vec2(1.0, 0.0);
@@ -34,9 +37,13 @@ uniform float u_above_cloud_fog = 0.0;
 uniform float u_night_mix = 0.0;
 
 global uniform vec3 g_world_origin;
+global uniform float g_stage2_y;
+global uniform float g_stage3_y;
+global uniform float g_stage4_y;
 
 varying vec3 v_raw_world_pos;
 varying vec3 v_world_norm;
+varying float v_local_y;
 
 float fog_hash21(vec2 p) {
 	p = fract(p * vec2(127.1, 311.7));
@@ -56,6 +63,7 @@ float fog_noise2d(vec2 p) {
 }
 
 void vertex() {
+	v_local_y = VERTEX.y;
 	v_raw_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 wn = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 	float wl = length(wn);
@@ -65,7 +73,36 @@ void vertex() {
 void fragment() {
 	vec3 base_col = u_albedo * COLOR.rgb;
 	float rough_val = u_roughness;
-	if (u_snow_cap_y < 50000.0) {
+	if (u_terrain_rock_match > 0.5) {
+		float true_wy = v_raw_world_pos.y + g_world_origin.y;
+		float s1_m = 1.0 - smoothstep(g_stage2_y - 24.0, g_stage2_y + 24.0, true_wy);
+		float s3_m = smoothstep(g_stage3_y - 110.0, g_stage3_y + 130.0, true_wy);
+		float s4_m = smoothstep(g_stage4_y - 75.0, g_stage4_y + 90.0, true_wy);
+
+		vec3 s1_rock = mix(vec3(0.118, 0.116, 0.108), vec3(0.168, 0.162, 0.150), smoothstep(0.35, 0.80, v_world_norm.y));
+		vec3 s2_rock = mix(vec3(0.095, 0.100, 0.114), vec3(0.210, 0.200, 0.186), smoothstep(0.38, 0.82, v_world_norm.y));
+		vec3 s3_rock = mix(vec3(0.084, 0.098, 0.128), vec3(0.188, 0.205, 0.232), smoothstep(0.38, 0.82, v_world_norm.y));
+		vec3 s4_rock = mix(vec3(0.058, 0.070, 0.098), vec3(0.138, 0.155, 0.192), smoothstep(0.38, 0.82, v_world_norm.y));
+		vec3 match_col = mix(mix(mix(s2_rock, s3_rock, s3_m), s4_rock, s4_m), s1_rock, s1_m);
+
+		// Preserve subtle faceted rock shading from mesh vertex colors
+		float vc_lum = dot(COLOR.rgb, vec3(0.299, 0.587, 0.114));
+		match_col *= mix(0.84, 1.16, clamp(vc_lum, 0.0, 1.0));
+
+		// Stage I moss cap on upward-facing forest rock tops
+		float s1_moss = s1_m * smoothstep(0.42, 0.78, v_world_norm.y);
+		match_col = mix(match_col, vec3(0.112, 0.162, 0.084), s1_moss * 0.72);
+
+		// Stage III-IV snow dusting on upward-facing ledges
+		float s3_snow = smoothstep(g_stage3_y + 40.0, g_stage3_y + 260.0, true_wy);
+		float up_snow = smoothstep(0.54, 0.82, v_world_norm.y) * s3_snow;
+		match_col = mix(match_col, vec3(0.80, 0.85, 0.93), up_snow * 0.82);
+		rough_val = mix(rough_val, 0.76, up_snow * 0.6);
+
+		// Grounded contact AO at base so rocks feel solidly seated in terrain
+		match_col *= mix(0.72, 1.0, smoothstep(-0.08, 0.42, v_local_y));
+		base_col = match_col;
+	} else if (u_snow_cap_y < 50000.0) {
 		float true_wy = v_raw_world_pos.y + g_world_origin.y;
 		float s3_snow = smoothstep(u_snow_cap_y - 30.0, u_snow_cap_y + 70.0, true_wy);
 		float s4_dark = smoothstep(u_snow_cap_y + 760.0, u_snow_cap_y + 920.0, true_wy);
@@ -115,6 +152,10 @@ void fragment() {
 	float below_cloud_veil = u_above_cloud_fog * (1.0 - smoothstep(u_cloud_top - 65.0, u_cloud_top - 4.0, true_wp.y));
 
 	float final_fog = clamp(max(max(base_fog, horizon_fog), below_cloud_veil), 0.0, 1.0);
+	if (u_prop_fade_end < 50000.0) {
+		float pf = smoothstep(u_prop_fade_start, u_prop_fade_end, cam_dist);
+		final_fog = max(final_fog, pf);
+	}
 
 	vec3 view_dir = normalize(cam_to_frag);
 	float sky_t = 0.0;
