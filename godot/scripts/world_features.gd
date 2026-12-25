@@ -192,7 +192,7 @@ static func populate_chunk_features(
 	var grass_xforms: Array[Transform3D] = []
 	var log_xforms: Array[Transform3D] = []
 	var boulder_xforms: Array[Array] = [[], [], [], [], [], [], [], [], []]
-	var alpine_rock_xforms: Array[Array] = [[], [], [], [], [], []]
+	var alpine_rock_xforms: Array[Array] = [[], [], [], [], []]
 	var ice_spike_xforms: Array[Array] = [[], []]
 	var caves: Array[Dictionary] = []
 	var flag_pole_xforms: Array[Transform3D] = []
@@ -1083,10 +1083,12 @@ static func populate_voxel_chunk_features(
 	var patch_vs: float = 2.25
 	var patch_inv_vs: float = 1.0 / patch_vs
 	if use_patch:
-		var ox_c: int = int(floorf((x_start - 11.0) * patch_inv_vs))
-		var oz_c: int = int(floorf((z_start - 11.0) * patch_inv_vs))
-		var ex_c: int = int(ceilf((x_start + chunk_w + 11.0) * patch_inv_vs))
-		var ez_c: int = int(ceilf((z_start + chunk_d + 11.0) * patch_inv_vs))
+		var is_macro_rock_cell: bool = (not far_trees_only) and y_max_est >= b.II + 35.0 and y_min_est < b.IV - 45.0 and (chunk_x & 1) == 0 and (chunk_z & 1) == 0
+		var pad_m: float = 28.0 if is_macro_rock_cell else 11.0
+		var ox_c: int = int(floorf((x_start - pad_m) * patch_inv_vs))
+		var oz_c: int = int(floorf((z_start - pad_m) * patch_inv_vs))
+		var ex_c: int = int(ceilf((x_start + chunk_w + pad_m) * patch_inv_vs))
+		var ez_c: int = int(ceilf((z_start + chunk_d + pad_m) * patch_inv_vs))
 		patch_w = ex_c - ox_c + 1
 		patch_d = ez_c - oz_c + 1
 		patch_x0 = float(ox_c) * patch_vs
@@ -1114,7 +1116,7 @@ static func populate_voxel_chunk_features(
 	var grass_xforms: Array[Transform3D] = []
 	var log_xforms: Array[Transform3D] = []
 	var boulder_xforms: Array[Array] = [[], [], [], [], [], [], [], [], []]
-	var alpine_rock_xforms: Array[Array] = [[], [], [], [], [], []]
+	var alpine_rock_xforms: Array[Array] = [[], [], [], [], []]
 	var ice_spike_xforms: Array[Array] = [[], []]
 	var extra_prop_xforms: Array[Array] = [[], [], [], [], [], [], [], [], [], [], [], []]
 	var flag_pole_xforms: Array[Transform3D] = []
@@ -1416,116 +1418,173 @@ static func populate_voxel_chunk_features(
 					var cs: float = b_sc * rng.randf_range(0.55, 0.85)
 					boulder_xforms[2 if _bc == 0 else rng.randi_range(0, 2)].append(Transform3D(Basis(cr_b, cu, cf_b).rotated(cu, rng.randf() * TAU).scaled(Vector3(cs, cs * 0.82, cs)), Vector3(cx_b, cy_b - 0.15 * cs, cz_b)))
 
-	# Stages II-IV MASSIVE Architectural Cliff Buttresses & Stacked Rock Formations (Firewatch / Over-the-Hill style!)
-	# Zero tiny random dots, zero Roblox ice spikes! Macro 160m cells scan 8 candidate points to LOCK ONTO
-	# genuine steep rocky cliff flanks & shoulders, building monumental 22m-38m interlocking beveled rock massifs!
-	if y_max_est >= b.II + 25.0 and (chunk_x & 1) == 0 and (chunk_z & 1) == 0:
-		var best_score: float = 999.0
+	# Stages II-III PHYSICAL GRAVITY VALLEY & FOOT-SLOPE GLACIAL ERRATIC FORMATIONS:
+	# - ZERO rocks perched on steep hills (gravity would make them roll!)
+	# - ZERO 3D rock props in Stage IV (moonlit summit peaks stay pure monumental rock & snow!)
+	# - Scans 16 candidate spots per macro 160m cell using an 8-point 22m elevation ring to lock strictly
+	#   onto concave valleys & slope foot-runouts, then composes Massive Erratic -> Companions -> Talus Fan!
+	if y_max_est >= b.II + 35.0 and y_min_est < b.IV - 45.0 and (chunk_x & 1) == 0 and (chunk_z & 1) == 0:
+		var best_score: float = -999.0
 		var mx: float = 0.0
 		var my: float = -INF
 		var mz: float = 0.0
 		var m_norm := Vector3.UP
-		var found_cliff: bool = false
-		for _cand in 8:
-			var cx_t: float = x_start + rng.randf_range(12.0, chunk_w - 12.0)
-			var cz_t: float = z_start + rng.randf_range(12.0, chunk_d - 12.0)
+		var uphill_dir := Vector2(0.0, -1.0)
+		var found_basin: bool = false
+		var ring_r: float = 22.0
+		var ring_dirs: Array[Vector2] = [
+			Vector2(1.0, 0.0), Vector2(0.7071, 0.7071), Vector2(0.0, 1.0), Vector2(-0.7071, 0.7071),
+			Vector2(-1.0, 0.0), Vector2(-0.7071, -0.7071), Vector2(0.0, -1.0), Vector2(0.7071, -0.7071),
+		]
+		for _cand in 16:
+			var cx_t: float = x_start + rng.randf_range(16.0, chunk_w - 16.0)
+			var cz_t: float = z_start + rng.randf_range(16.0, chunk_d - 16.0)
 			var cy_t: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_t, cz_t) if use_patch else vg.find_surface_y_at(cx_t, cz_t)
-			if cy_t < b.II + 40.0:
+			if cy_t < b.II + 48.0 or cy_t >= b.IV - 55.0:
 				continue
 			var n_t: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_t, cz_t) if use_patch else vg.eval_normal(cx_t, cy_t, cz_t)
-			var s34_t: bool = (cy_t >= b.III)
-			var ny_lo: float = 0.24 if s34_t else 0.28
-			var ny_hi: float = 0.72 if s34_t else 0.80
-			if n_t.y < ny_lo or n_t.y > ny_hi:
+			var is_s3_t: bool = (cy_t >= b.III - 25.0)
+			# Strict physical gravity rule: massive erratics ONLY settle on gentle concave valley floors / slope runouts!
+			var min_ny: float = 0.87 if is_s3_t else 0.85
+			if n_t.y < min_ny:
 				continue
-			var target_ny: float = 0.46 if s34_t else 0.54
-			var sc_dist: float = absf(n_t.y - target_ny)
-			if sc_dist < best_score:
-				best_score = sc_dist
+
+			# Evaluate 8-point 22m surrounding elevation ring to measure valley concavity & adjacent hillside rise
+			var sum_ry: float = 0.0
+			var max_ry: float = -1e9
+			var min_ry: float = 1e9
+			var best_up := Vector2(0.0, -1.0)
+			for rdir in ring_dirs:
+				var rx_r: float = cx_t + rdir.x * ring_r
+				var rz_r: float = cz_t + rdir.y * ring_r
+				var ry_r: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, rx_r, rz_r) if use_patch else vg.find_surface_y_at(rx_r, rz_r, cy_t)
+				sum_ry += ry_r
+				if ry_r > max_ry:
+					max_ry = ry_r
+					best_up = rdir
+				if ry_r < min_ry:
+					min_ry = ry_r
+
+			var avg_ry: float = sum_ry * 0.125
+			var concavity: float = avg_ry - cy_t
+			var uphill_rise: float = max_ry - cy_t
+			var downhill_drop: float = cy_t - min_ry
+
+			# Reject convex hilltops, ridge crests & exposed side-slopes!
+			if downhill_drop > uphill_rise * 0.95:
+				continue
+			if is_s3_t:
+				if concavity < 0.45 or (concavity < 1.25 and uphill_rise < 9.0):
+					continue
+			else:
+				if concavity < 0.22 or (concavity < 0.65 and uphill_rise < 6.0):
+					continue
+
+			var basin_score: float = concavity * 2.4 + minf(uphill_rise, 22.0) * 0.44 + (n_t.y - min_ny) * 6.0
+			if basin_score > best_score:
+				best_score = basin_score
 				mx = cx_t
 				my = cy_t
 				mz = cz_t
 				m_norm = n_t
-				found_cliff = true
+				uphill_dir = best_up
+				found_basin = true
 
-		if found_cliff:
-			var rock_zone: float = _shader_noise2d(mx * 0.0055 + 3.1, mz * 0.0055 - 2.4)
-			var is_s34: bool = (my >= b.III)
-			if rock_zone >= 0.40:
-				# Contour tangent hugs the mountainside horizontally so cliff slabs run along real geological strata!
-				var contour_t: Vector3 = Vector3.UP.cross(m_norm)
-				if contour_t.length_squared() < 0.01:
-					contour_t = Vector3.RIGHT
-				else:
-					contour_t = contour_t.normalized()
-				var up_hero: Vector3 = Vector3.UP.lerp(m_norm, 0.28).normalized()
-				var fwd_hero: Vector3 = contour_t.cross(up_hero).normalized()
+		if found_basin:
+			var rock_zone: float = _shader_noise2d(mx * 0.0052 + 3.1, mz * 0.0052 - 2.4)
+			var is_s3: bool = (my >= b.III - 25.0)
+			var zone_req: float = 0.50 if is_s3 else 0.28
+			if rock_zone >= zone_req:
+				var h_var: int = rng.randi_range(0, 2)
+				# Monumental landmark scale (22m-35m wide, 8.5m-13.5m tall) complementing 100m mountain valleys!
+				var h_sc: float = rng.randf_range(1.32, 1.88) if is_s3 else rng.randf_range(1.38, 2.02)
+
+				# Check 4-point boulder footprint ring so zero corner ever floats on curving valley terrain!
+				var fp_r: float = 6.6 * h_sc
+				var fy_min: float = my
+				for fp_off in [Vector2(fp_r, 0.0), Vector2(-fp_r, 0.0), Vector2(0.0, fp_r), Vector2(0.0, -fp_r)]:
+					var f_y: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, mx + fp_off.x, mz + fp_off.y) if use_patch else vg.find_surface_y_at(mx + fp_off.x, mz + fp_off.y, my)
+					fy_min = minf(fy_min, f_y)
+
+				# Align solidly with the gentle valley floor & orient broad face naturally across the slope foot
+				var up_hero: Vector3 = Vector3.UP.lerp(m_norm, 0.76).normalized()
+				var cross_slope := Vector3(-uphill_dir.y, 0.0, uphill_dir.x)
+				var fwd_hero: Vector3 = cross_slope.cross(up_hero).normalized()
+				if fwd_hero.length_squared() < 0.01:
+					fwd_hero = Vector3.FORWARD
 				var right_hero: Vector3 = up_hero.cross(fwd_hero).normalized()
+				var h_rot := Basis(right_hero, up_hero, fwd_hero).rotated(up_hero, rng.randf_range(-0.65, 0.65))
+				var h_svec := Vector3(h_sc * rng.randf_range(0.95, 1.20), h_sc * rng.randf_range(0.84, 1.08), h_sc * rng.randf_range(0.95, 1.20))
+				var seat_y: float = lerpf(my, fy_min, 0.45) - 0.36 * h_sc
+				alpine_rock_xforms[h_var].append(Transform3D(h_rot.scaled(h_svec), Vector3(mx, seat_y, mz)))
+				obstacles.append(ObstacleData.new(mx, my, mz, 7.6 * h_sc, my + 6.2 * h_sc))
 
-				# 1) Monumental Hero Cliff Buttress (22m-34m wide, deeply embedded skirt -> zero floating!)
-				var h_var: int = rng.randi_range(0, 2) if (not is_s34) else rng.randi_range(0, 1)
-				var h_sc: float = rng.randf_range(1.95, 2.95)
-				var h_rot := Basis(right_hero, up_hero, fwd_hero).rotated(up_hero, rng.randf_range(-0.32, 0.32))
-				var h_svec := Vector3(h_sc * rng.randf_range(0.95, 1.28), h_sc * rng.randf_range(0.82, 1.18), h_sc * rng.randf_range(0.90, 1.20))
-				var h_pos := Vector3(mx, my, mz) - m_norm * (1.25 * h_sc)
-				alpine_rock_xforms[h_var].append(Transform3D(h_rot.scaled(h_svec), h_pos))
-				obstacles.append(ObstacleData.new(mx, my, mz, 4.4 * h_sc, my + 6.5 * h_sc))
+				# 1b) Tightly wedged Secondary Mega-Shoulder Block overlapping the hero's flank (grand interlocking massif!)
+				var up_ang: float = atan2(uphill_dir.y, uphill_dir.x)
+				if rng.randf() < (0.65 if is_s3 else 0.88):
+					var side_sign: float = -1.0 if rng.randf() < 0.5 else 1.0
+					var s_ang: float = up_ang + side_sign * rng.randf_range(1.05, 1.85)
+					var s_dist: float = rng.randf_range(7.2, 10.5) * h_sc
+					var sx_m: float = mx + cos(s_ang) * s_dist
+					var sz_m: float = mz + sin(s_ang) * s_dist
+					var sy_m: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, sx_m, sz_m) if use_patch else vg.find_surface_y_at(sx_m, sz_m, my)
+					var sn_m: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, sx_m, sz_m) if use_patch else vg.eval_normal(sx_m, sy_m, sz_m)
+					if absf(sy_m - my) < 7.5 and sn_m.y >= 0.80:
+						var su_m: Vector3 = Vector3.UP.lerp(sn_m, 0.78).normalized()
+						var sr_m: Vector3 = su_m.cross(Vector3.FORWARD).normalized()
+						if sr_m.length_squared() < 0.01:
+							sr_m = Vector3.RIGHT
+						var sf_m: Vector3 = sr_m.cross(su_m).normalized()
+						var s_sc: float = h_sc * rng.randf_range(0.56, 0.78)
+						var s_var: int = (h_var + rng.randi_range(1, 2)) % 3
+						var sm_xform := Basis(sr_m, su_m, sf_m).rotated(su_m, rng.randf() * TAU).scaled(Vector3(s_sc * rng.randf_range(0.94, 1.18), s_sc * rng.randf_range(0.76, 1.02), s_sc * rng.randf_range(0.94, 1.18)))
+						alpine_rock_xforms[s_var].append(Transform3D(sm_xform, Vector3(sx_m, sy_m - 0.40 * s_sc, sz_m)))
+						obstacles.append(ObstacleData.new(sx_m, sy_m, sz_m, 6.2 * s_sc, sy_m + 4.8 * s_sc))
 
-				# 2) 1-2 Interlocking Secondary Cliff/Monolith Slabs along the contour flanks (continuous rocky rib!)
-				var flank_dirs: Array[float] = [-1.0, 1.0]
-				for fdir in flank_dirs:
-					if rng.randf() > 0.85:
+				# 2) Heavy Fractured Companion Boulders (3-4 in Stage II, 2-3 in Stage III) nestled tightly in the basin!
+				var comp_cnt: int = rng.randi_range(2, 3) if is_s3 else rng.randi_range(3, 4)
+				for _ci in comp_cnt:
+					var c_ang: float = up_ang + rng.randf_range(-2.3, 2.3)
+					var c_dist: float = rng.randf_range(8.5, 16.5) * h_sc
+					var cx_b: float = mx + cos(c_ang) * c_dist
+					var cz_b: float = mz + sin(c_ang) * c_dist
+					var cy_b: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_b, cz_b) if use_patch else vg.find_surface_y_at(cx_b, cz_b, my)
+					if absf(cy_b - my) > 7.5:
 						continue
-					var lat_d: float = fdir * rng.randf_range(5.8, 9.6) * h_sc
-					var out_d: float = rng.randf_range(-2.0, 2.4) * h_sc
-					var fx: float = mx + contour_t.x * lat_d + fwd_hero.x * out_d
-					var fz: float = mz + contour_t.z * lat_d + fwd_hero.z * out_d
-					var fy: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, fx, fz) if use_patch else vg.find_surface_y_at(fx, fz, my)
-					if absf(fy - my) > 13.0:
+					var cn_b: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_b, cz_b) if use_patch else vg.eval_normal(cx_b, cy_b, cz_b)
+					if cn_b.y < (0.85 if is_s3 else 0.82):
 						continue
-					var fn: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, fx, fz) if use_patch else vg.eval_normal(fx, fy, fz)
-					var fu: Vector3 = Vector3.UP.lerp(fn, 0.34).normalized()
-					var fr: Vector3 = fu.cross(Vector3.FORWARD).normalized()
-					if fr.length_squared() < 0.01:
-						fr = Vector3.RIGHT
-					var ff: Vector3 = fr.cross(fu).normalized()
-					var f_var: int = rng.randi_range(0, 1) if rng.randf() < 0.50 else rng.randi_range(3, 4)
-					var f_sc: float = h_sc * rng.randf_range(0.65, 1.02)
-					var fb := Basis(fr, fu, ff).rotated(fu, rng.randf() * TAU).scaled(Vector3(f_sc * rng.randf_range(0.90, 1.24), f_sc * rng.randf_range(0.78, 1.12), f_sc * rng.randf_range(0.90, 1.24)))
-					alpine_rock_xforms[f_var].append(Transform3D(fb, Vector3(fx, fy, fz) - fn * (0.95 * f_sc)))
-					obstacles.append(ObstacleData.new(fx, fy, fz, 2.8 * f_sc, fy + 4.0 * f_sc))
+					var cu_b: Vector3 = Vector3.UP.lerp(cn_b, 0.78).normalized()
+					var cr_b: Vector3 = cu_b.cross(Vector3.FORWARD).normalized()
+					if cr_b.length_squared() < 0.01:
+						cr_b = Vector3.RIGHT
+					var cf_b: Vector3 = cr_b.cross(cu_b).normalized()
+					var c_sc: float = h_sc * rng.randf_range(0.82, 1.32)
+					var cb_xform := Basis(cr_b, cu_b, cf_b).rotated(cu_b, rng.randf() * TAU).scaled(Vector3(c_sc * rng.randf_range(0.92, 1.22), c_sc * rng.randf_range(0.74, 1.04), c_sc * rng.randf_range(0.92, 1.22)))
+					alpine_rock_xforms[3].append(Transform3D(cb_xform, Vector3(cx_b, cy_b - 0.30 * c_sc, cz_b)))
+					obstacles.append(ObstacleData.new(cx_b, cy_b, cz_b, 2.7 * c_sc, cy_b + 2.4 * c_sc))
 
-				# 3) 4-6 Stepped Flanking Beveled Boulders & Low Talus Clusters stepping smoothly down into the terrain!
-				var b_cnt: int = rng.randi_range(4, 6)
-				for _bi in b_cnt:
-					var b_ang: float = rng.randf() * TAU
-					var b_dist: float = rng.randf_range(4.4, 11.2) * h_sc
-					var bx2: float = mx + cos(b_ang) * b_dist
-					var bz2: float = mz + sin(b_ang) * b_dist
-					var by2: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, bx2, bz2) if use_patch else vg.find_surface_y_at(bx2, bz2, my)
-					if absf(by2 - my) > 11.5:
+				# 3) Embedded Talus / Scree Clusters fanning outward across the gentle valley floor (physically blends the seam!)
+				var tal_cnt: int = rng.randi_range(3, 4) if is_s3 else rng.randi_range(5, 7)
+				for _ti in tal_cnt:
+					var t_ang: float = rng.randf() * TAU
+					var t_dist: float = rng.randf_range(6.8, 19.5) * h_sc
+					var tx_b: float = mx + cos(t_ang) * t_dist
+					var tz_b: float = mz + sin(t_ang) * t_dist
+					var ty_b: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx_b, tz_b) if use_patch else vg.find_surface_y_at(tx_b, tz_b, my)
+					if absf(ty_b - my) > 7.5:
 						continue
-					var bn2: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, bx2, bz2) if use_patch else vg.eval_normal(bx2, by2, bz2)
-					var bu2: Vector3 = Vector3.UP.lerp(bn2, 0.48).normalized()
-					var br2: Vector3 = bu2.cross(Vector3.FORWARD).normalized()
-					if br2.length_squared() < 0.01:
-						br2 = Vector3.RIGHT
-					var bf2: Vector3 = br2.cross(bu2).normalized()
-					var b_var2: int = rng.randi_range(3, 5)
-					var bs2: float = h_sc * rng.randf_range(0.48, 0.92)
-					var bb2 := Basis(br2, bu2, bf2).rotated(bu2, rng.randf() * TAU).scaled(Vector3(bs2 * rng.randf_range(0.88, 1.25), bs2 * rng.randf_range(0.72, 1.06), bs2 * rng.randf_range(0.88, 1.25)))
-					alpine_rock_xforms[b_var2].append(Transform3D(bb2, Vector3(bx2, by2, bz2) - bn2 * (0.45 * bs2)))
-					obstacles.append(ObstacleData.new(bx2, by2, bz2, 1.8 * bs2, by2 + 2.2 * bs2))
-
-				# 4) Stage II ONLY: occasionally tuck 1 trail cairn right on the gentle downhill shoulder of the cliff formation
-				if (not is_s34) and rng.randf() < 0.25:
-					var cx_c: float = mx + fwd_hero.x * (6.2 * h_sc)
-					var cz_c: float = mz + fwd_hero.z * (6.2 * h_sc)
-					var cy_c: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_c, cz_c) if use_patch else vg.find_surface_y_at(cx_c, cz_c, my)
-					var cn_c: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, cx_c, cz_c) if use_patch else vg.eval_normal(cx_c, cy_c, cz_c)
-					if cn_c.y >= 0.78:
-						var c_sc2: float = rng.randf_range(1.0, 1.35)
-						extra_prop_xforms[3].append(Transform3D(Basis.from_euler(Vector3(0.0, rng.randf() * TAU, 0.0)).scaled(Vector3(c_sc2, c_sc2, c_sc2)), Vector3(cx_c, cy_c - 0.08 * c_sc2, cz_c)))
+					var tn_b: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx_b, tz_b) if use_patch else vg.eval_normal(tx_b, ty_b, tz_b)
+					if tn_b.y < (0.85 if is_s3 else 0.82):
+						continue
+					var tu_b: Vector3 = Vector3.UP.lerp(tn_b, 0.86).normalized()
+					var tr_b: Vector3 = tu_b.cross(Vector3.FORWARD).normalized()
+					if tr_b.length_squared() < 0.01:
+						tr_b = Vector3.RIGHT
+					var tf_b: Vector3 = tr_b.cross(tu_b).normalized()
+					var t_sc: float = h_sc * rng.randf_range(0.82, 1.38)
+					var tb_xform := Basis(tr_b, tu_b, tf_b).rotated(tu_b, rng.randf() * TAU).scaled(Vector3(t_sc * rng.randf_range(0.92, 1.24), t_sc * rng.randf_range(0.72, 1.02), t_sc * rng.randf_range(0.92, 1.24)))
+					alpine_rock_xforms[4].append(Transform3D(tb_xform, Vector3(tx_b, ty_b - 0.18 * t_sc, tz_b)))
 
 	# === RESTRAINED GROUNDED LANDMARKS (extra_prop_xforms[0..11]) ===
 	# Stage I: Stumps (0) & sparse Trail Signposts (1)

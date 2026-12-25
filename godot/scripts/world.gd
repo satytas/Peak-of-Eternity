@@ -185,8 +185,12 @@ func _init_resources() -> void:
 	distant_lod_mat.shader = _distant_lod_shader
 	distant_lod_mat.render_priority = 0
 
-	alpine_rock_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.0)
+	alpine_rock_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.90, 0.0)
 	alpine_rock_mat.set_shader_parameter("u_terrain_rock_match", 1.0)
+	alpine_rock_mat.set_shader_parameter("u_apron_blend", 1.0)
+	alpine_rock_mat.set_shader_parameter("u_detail_tex", terrain_texs["detail"])
+	if settings != null:
+		alpine_rock_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
 	ice_spike_mat = _make_prop_mat(Color(0.68, 0.80, 0.90), 0.24, 0.02)
 	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.26)
@@ -255,12 +259,11 @@ func _init_resources() -> void:
 		_load_glb_mesh("res://assets/models/boulder_cluster_low.glb"),
 	]
 	alpine_rock_meshes = [
-		_load_glb_mesh("res://assets/models/cliff_wall_slab_a.glb"),
-		_load_glb_mesh("res://assets/models/cliff_wall_slab_b.glb"),
-		_load_glb_mesh("res://assets/models/cliff_stack_tower.glb"),
-		_load_glb_mesh("res://assets/models/boulder_block_a.glb"),
-		_load_glb_mesh("res://assets/models/boulder_block_b.glb"),
-		_load_glb_mesh("res://assets/models/boulder_cluster_low.glb"),
+		_load_glb_mesh("res://assets/models/erratic_mega_a.glb"),
+		_load_glb_mesh("res://assets/models/erratic_mega_b.glb"),
+		_load_glb_mesh("res://assets/models/erratic_mega_c.glb"),
+		_load_glb_mesh("res://assets/models/erratic_companion.glb"),
+		_load_glb_mesh("res://assets/models/erratic_scree_cluster.glb"),
 	]
 	ice_spike_meshes = [
 		_load_glb_mesh("res://assets/models/ice_spikes_cluster_a.glb"),
@@ -477,6 +480,8 @@ func _sync_terrain_shader_uniforms() -> void:
 	RenderingServer.global_shader_parameter_set("g_stage4_y", bounds.IV)
 	if terrain_mat != null and settings != null:
 		terrain_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
+	if alpine_rock_mat != null and settings != null:
+		alpine_rock_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 
 
 const VOXEL_SCALE: float = 2.25

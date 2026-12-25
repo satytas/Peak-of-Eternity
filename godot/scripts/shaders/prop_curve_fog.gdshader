@@ -7,6 +7,9 @@ uniform float u_metallic = 0.0;
 uniform float u_snow_cap_y = 99999.0;
 uniform float u_ice_rim = 0.0;
 uniform float u_terrain_rock_match = 0.0;
+uniform float u_apron_blend = 0.0;
+uniform vec4 u_stage_snow = vec4(0.0, 0.0, 0.55, 0.60);
+uniform sampler2D u_detail_tex : filter_linear_mipmap, repeat_enable;
 uniform float u_prop_fade_start = 99999.0;
 uniform float u_prop_fade_end = 99999.0;
 
@@ -40,10 +43,36 @@ global uniform vec3 g_world_origin;
 global uniform float g_stage2_y;
 global uniform float g_stage3_y;
 global uniform float g_stage4_y;
+global uniform float g_terrain_tex_enabled;
 
 varying vec3 v_raw_world_pos;
 varying vec3 v_world_norm;
 varying float v_local_y;
+
+float hash31(vec3 p) {
+	p = fract(p * 0.1031);
+	p += dot(p, p.yzx + 33.33);
+	return fract((p.x + p.y) * p.z);
+}
+
+float vnoise3(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+	float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+	float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+	float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+	float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+	float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+	float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+	float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+	float nx00 = mix(n000, n100, f.x);
+	float nx10 = mix(n010, n110, f.x);
+	float nx01 = mix(n001, n101, f.x);
+	float nx11 = mix(n011, n111, f.x);
+	return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
 
 float fog_hash21(vec2 p) {
 	p = fract(p * vec2(127.1, 311.7));
@@ -60,6 +89,28 @@ float fog_noise2d(vec2 p) {
 		mix(fog_hash21(i + vec2(0.0, 1.0)), fog_hash21(i + vec2(1.0, 1.0)), u.x),
 		u.y
 	);
+}
+
+float s1_fbm(vec2 p) {
+	float v = 0.0;
+	float amp = 0.54;
+	v += fog_noise2d(p) * amp;
+	p = vec2(p.x * 1.62 - p.y * 1.22, p.x * 1.22 + p.y * 1.62) + vec2(17.3, -11.9);
+	amp *= 0.50;
+	v += fog_noise2d(p) * amp;
+	p = vec2(p.x * 1.62 - p.y * 1.22, p.x * 1.22 + p.y * 1.62) + vec2(-9.7, 23.1);
+	amp *= 0.50;
+	v += fog_noise2d(p) * amp;
+	return v / 0.945;
+}
+
+float stage_border_warp(vec2 xz, float phase, float amp) {
+	float wx = xz.x + sin(xz.y * 0.0016 + phase) * 340.0 + cos(xz.x * 0.0013 - phase * 0.7) * 220.0;
+	float wz = xz.y + cos(xz.x * 0.0015 - phase * 0.5) * 340.0 + sin(xz.y * 0.0014 + phase * 1.1) * 190.0;
+	float w1 = sin(wx * 0.0024 + wz * 0.0015 + phase);
+	float w2 = cos(wx * 0.0048 - wz * 0.0036 + phase * 1.7);
+	float w3 = sin(wx * 0.0095 + wz * 0.0072 - phase * 0.9);
+	return (w1 * 0.54 + w2 * 0.30 + w3 * 0.16) * amp;
 }
 
 float bayer4(vec2 p) {
@@ -104,7 +155,131 @@ void fragment() {
 
 	vec3 base_col = u_albedo * COLOR.rgb;
 	float rough_val = u_roughness;
-	if (u_terrain_rock_match > 0.5) {
+	float spec_val = 0.5;
+	vec3 out_wn = normalize(v_world_norm);
+	if (u_terrain_rock_match > 0.5 && u_apron_blend > 0.5) {
+		// Stage II-III Monumental Valley Glacial Erratics: 1:1 BIT-FOR-BIT matched to voxel_terrain.gdshader!
+		vec3 cp = v_raw_world_pos + g_world_origin;
+		float ny = out_wn.y;
+		float patch_n = vnoise3(cp * 0.011);
+		float grain_n = vnoise3(cp * 0.048 + vec3(3.7, -2.1, 6.4));
+		float strata_n = vnoise3(vec3(cp.x * 0.0065, cp.y * 0.036, cp.z * 0.0065));
+
+		float stage_warp_3 = stage_border_warp(cp.xz, 1.35, 210.0);
+		float stage_warp_4 = stage_border_warp(cp.xz, 3.85, 240.0);
+		float s3_w = smoothstep(g_stage3_y - 130.0, g_stage3_y + 155.0, cp.y + stage_warp_3);
+		float s4_w = smoothstep(g_stage4_y - 75.0, g_stage4_y + 90.0, cp.y + stage_warp_4);
+
+		// 1:1 Stage II & Stage III rock + valley scree palettes matching voxel_terrain.gdshader
+		float s2_talus = s1_fbm(cp.xz * 0.0085 + vec2(3.4, -5.2));
+		vec3 s2_steep = vec3(0.068, 0.074, 0.088) + vec3(0.038, 0.036, 0.034) * strata_n + (grain_n - 0.5) * 0.014;
+		vec3 s2_scree_warm = vec3(0.184, 0.174, 0.158) + vec3(0.032, 0.028, 0.024) * patch_n;
+		vec3 s2_scree_slate = vec3(0.122, 0.128, 0.142) + vec3(0.024, 0.024, 0.026) * strata_n;
+		vec3 s2_scree = mix(s2_scree_warm, s2_scree_slate, smoothstep(0.40, 0.72, s2_talus) * 0.56) + (grain_n - 0.5) * 0.015;
+		if (s3_w < 0.99) {
+			float lichen_n = smoothstep(0.52, 0.74, vnoise3(cp * 0.018 + vec3(8.4, -3.1, 4.9)));
+			s2_scree = mix(s2_scree, vec3(0.124, 0.148, 0.102), lichen_n * 0.36 * (1.0 - s3_w));
+		}
+		vec3 s3_steep = vec3(0.082, 0.098, 0.128) + vec3(0.034, 0.040, 0.050) * strata_n + (grain_n - 0.5) * 0.012;
+		vec3 s3_scree = vec3(0.195, 0.214, 0.242) + vec3(0.032, 0.038, 0.046) * patch_n + (grain_n - 0.5) * 0.012;
+		vec3 s4_steep = vec3(0.058, 0.070, 0.098) + vec3(0.036, 0.044, 0.062) * strata_n + (grain_n - 0.5) * 0.014;
+		vec3 s4_scree = vec3(0.142, 0.160, 0.200) + vec3(0.042, 0.048, 0.064) * patch_n + (grain_n - 0.5) * 0.012;
+
+		vec3 steep_rock = mix(mix(s2_steep, s3_steep, s3_w), s4_steep, s4_w);
+		vec3 scree_rock = mix(mix(s2_scree, s3_scree, s3_w), s4_scree, s4_w);
+
+		// Decode Blender erratic vertex masks: R = bevel catch, G = base ground-contact melt, B = sub-block tone
+		float bevel_hi = COLOR.r;
+		float melt_raw = COLOR.g;
+		float slab_var = COLOR.b;
+
+		// Goldilocks rock body: rich warm-weathered granite harmonizing with Stage II scree/cliffs
+		// and bold frost-blue alpine granite contrasting cleanly against Stage III snowpacks!
+		float rock_up_f = smoothstep(0.46, 0.88, ny);
+		vec3 s2_wall = mix(steep_rock * 0.94, scree_rock * 0.84, 0.24 + strata_n * 0.16);
+		vec3 s2_crown = mix(steep_rock * 1.12, scree_rock * 0.92, 0.66);
+		vec3 s3_wall = mix(steep_rock * 0.86, steep_rock * 1.16, strata_n);
+		vec3 s3_crown = mix(steep_rock * 1.05, scree_rock * 0.88, 0.52);
+		vec3 rock_wall_col = mix(s2_wall, s3_wall, s3_w);
+		vec3 rock_crown_col = mix(s2_crown, s3_crown, s3_w);
+		vec3 match_col = mix(rock_wall_col, rock_crown_col, rock_up_f);
+		// Crisp stylized geological strata bands + sunlit chamfered ridge highlights + per-block contrast
+		float rock_strata_band = s1_fbm(vec2((cp.x + cp.z) * 0.048, cp.y * 0.24));
+		match_col *= mix(0.86, 1.15, rock_strata_band);
+		match_col *= mix(0.88, 1.28, smoothstep(0.56, 0.98, bevel_hi));
+		match_col *= mix(0.84, 1.14, slab_var);
+
+		// Matching triplanar granite mineral grain from shared terrain detail texture
+		float tex_on = clamp(g_terrain_tex_enabled, 0.0, 1.0);
+		float det_fade = (1.0 - smoothstep(26.0, 210.0, cam_dist_early)) * smoothstep(2.0, 7.5, cam_dist_early) * tex_on;
+		if (det_fade > 0.01) {
+			vec3 bw = pow(abs(out_wn), vec3(6.0));
+			bw /= max(0.001, bw.x + bw.y + bw.z);
+			vec3 det_r = texture(u_detail_tex, cp.zy * 0.11).rgb * bw.x
+				+ texture(u_detail_tex, cp.xz * 0.11).rgb * bw.y
+				+ texture(u_detail_tex, cp.xy * 0.11).rgb * bw.z;
+			float r_pat = mix(det_r.b, det_r.g, rock_up_f);
+			match_col *= 1.0 + (r_pat - 0.5) * 0.28 * det_fade;
+		}
+
+		// 1:1 Stage III-IV snowpack sync (exact same stage_snow_amt, stage_border_warp & wind_dir as terrain!)
+		float s1_snow_band = 1.0 - smoothstep(g_stage2_y - 30.0, g_stage2_y + 60.0, cp.y);
+		float s2_snow_band = (1.0 - s1_snow_band) * (1.0 - s3_w);
+		float s3_snow_band = s3_w * (1.0 - s4_w);
+		float stage_snow_amt = clamp(
+			s1_snow_band * u_stage_snow.x
+			+ s2_snow_band * u_stage_snow.y
+			+ s3_snow_band * u_stage_snow.z
+			+ s4_w * u_stage_snow.w,
+			0.0, 1.0
+		);
+		vec2 wind_dir = normalize(vec2(-0.72, 0.69));
+		float wind_aspect = dot(out_wn.xz, wind_dir);
+		float snow_on_ground = 0.0;
+		float snow_on_ledge = 0.0;
+		vec3 snow_col = vec3(0.78, 0.84, 0.91);
+		if (stage_snow_amt > 0.004) {
+			float cliff_fbm = s1_fbm(vec2(cp.x * 0.072 + cp.z * 0.042, cp.y * 0.115));
+			float ny_lo_base = mix(0.975, 0.38, pow(stage_snow_amt, 0.85));
+			float s3_prog = clamp((cp.y - g_stage3_y) / max(1.0, g_stage4_y - g_stage3_y), 0.0, 1.0);
+			float s3_ramp_shift = s3_snow_band * (1.0 - smoothstep(0.75, 0.98, u_stage_snow.z)) * mix(0.065, -0.045, s3_prog);
+			float ny_lo = clamp(ny_lo_base + s3_ramp_shift, 0.25, 0.985);
+			float ny_hi = min(1.0, ny_lo + 0.065);
+			float snow_density = smoothstep(0.0, 0.12, stage_snow_amt);
+			float s3_entry_fade = 1.0;
+			if (u_stage_snow.y < 0.02 && u_stage_snow.z > 0.02) {
+				float entry_s3 = smoothstep(g_stage3_y + 20.0, g_stage3_y + 280.0, cp.y + stage_warp_3);
+				s3_entry_fade = mix(1.0, entry_s3, s3_snow_band * (1.0 - smoothstep(0.78, 0.98, u_stage_snow.z)));
+			}
+			// Snow on surrounding gentle valley floor (ny ~ 0.92)
+			snow_on_ground = clamp(smoothstep(ny_lo, ny_hi, 0.92 + (cliff_fbm - 0.5) * 0.03) * snow_density * s3_entry_fade, 0.0, 1.0);
+			// Crisp snow blanket crowning broad upper shelves (ny > 0.58) while steep granite walls stay boldly exposed!
+			float ledge_ny = ny + wind_aspect * 0.06 + (cliff_fbm - 0.5) * 0.05;
+			snow_on_ledge = clamp(smoothstep(0.58, 0.72, ledge_ny) * snow_on_ground, 0.0, 1.0);
+
+			float drift_n = s1_fbm(cp.xz * 0.014 + vec2(cp.y * 0.008, -cp.y * 0.006));
+			float sastrugi_n = s1_fbm(cp.xz * 0.056 + vec2(cp.y * 0.015, 0.0));
+			float drift_t = smoothstep(0.20, 0.82, drift_n * 0.72 + sastrugi_n * 0.28);
+			vec3 s3_sn = mix(vec3(0.66, 0.75, 0.86), vec3(0.84, 0.89, 0.94), drift_t) + (grain_n - 0.5) * 0.012;
+			vec3 s4_sn = mix(vec3(0.64, 0.74, 0.87), vec3(0.83, 0.88, 0.95), drift_t) + (grain_n - 0.5) * 0.011;
+			snow_col = mix(s3_sn, s4_sn, s4_w);
+			match_col = mix(match_col, snow_col, snow_on_ledge * 0.96);
+		}
+
+		// ORGANIC NOISE-FEATHERED GROUND-CONTACT MELT:
+		// Sweeps warm valley scree (Stage II) or deep wind-packed snowdrifts (Stage III) organically up the base!
+		float melt_n = s1_fbm(cp.xz * 0.22 + vec2(cp.y * 0.16, -cp.y * 0.12));
+		float melt_lo = mix(0.22, 0.14, snow_on_ground);
+		float base_melt = smoothstep(melt_lo, 0.88, melt_raw + (melt_n - 0.5) * 0.30 + snow_on_ground * wind_aspect * 0.16);
+		vec3 ground_col = mix(scree_rock, snow_col, snow_on_ground);
+		match_col = mix(match_col, ground_col, base_melt * 0.96);
+		out_wn = normalize(mix(out_wn, vec3(0.0, 1.0, 0.0), base_melt * base_melt * 0.36));
+
+		float total_snow = clamp(max(snow_on_ledge, base_melt * snow_on_ground), 0.0, 1.0);
+		rough_val = mix(0.90, 0.82, total_snow);
+		spec_val = 0.20;
+		base_col = match_col;
+	} else if (u_terrain_rock_match > 0.5) {
 		vec3 true_p = v_raw_world_pos + g_world_origin;
 		float true_wy = true_p.y;
 		float s1_m = 1.0 - smoothstep(g_stage2_y - 24.0, g_stage2_y + 24.0, true_wy);
@@ -163,9 +338,13 @@ void fragment() {
 		base_col = mix(base_col, vec3(0.84, 0.89, 0.96), up_snow * 0.88);
 		rough_val = mix(rough_val, 0.74, up_snow * 0.6);
 	}
+	if (u_terrain_rock_match > 0.5 && u_apron_blend > 0.5) {
+		NORMAL = normalize((VIEW_MATRIX * vec4(out_wn, 0.0)).xyz);
+	}
 	ALBEDO = base_col;
 	ROUGHNESS = rough_val;
 	METALLIC = u_metallic;
+	SPECULAR = spec_val;
 	if (u_ice_rim > 0.01) {
 		float fres = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 2.5);
 		EMISSION = vec3(0.28, 0.72, 0.96) * fres * u_ice_rim * (0.45 + 0.55 * u_night_mix);

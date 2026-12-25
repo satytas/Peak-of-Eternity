@@ -249,12 +249,15 @@ void fragment() {
 	float s3_w = smoothstep(g_stage3_y - 130.0, g_stage3_y + 155.0, cp.y + stage_warp_3);
 	float s4_w = smoothstep(g_stage4_y - 75.0, g_stage4_y + 90.0, cp.y + stage_warp_4);
 
-	// STAGE II: Warm weathered alpine granite & cool slate cliffs + subtle olive-lichen shelves
-	vec3 s2_steep = vec3(0.088, 0.094, 0.110) + vec3(0.042, 0.040, 0.038) * strata_n + (grain_n - 0.5) * 0.014;
-	vec3 s2_scree = vec3(0.232, 0.220, 0.202) + vec3(0.038, 0.034, 0.028) * patch_n + (grain_n - 0.5) * 0.014;
+	// STAGE II: Authentic weathered alpine granite, dark slate-talus bands & subtle olive-lichen shelves
+	float s2_talus = s1_fbm(cp.xz * 0.0085 + vec2(3.4, -5.2));
+	vec3 s2_steep = vec3(0.068, 0.074, 0.088) + vec3(0.038, 0.036, 0.034) * strata_n + (grain_n - 0.5) * 0.014;
+	vec3 s2_scree_warm = vec3(0.184, 0.174, 0.158) + vec3(0.032, 0.028, 0.024) * patch_n;
+	vec3 s2_scree_slate = vec3(0.122, 0.128, 0.142) + vec3(0.024, 0.024, 0.026) * strata_n;
+	vec3 s2_scree = mix(s2_scree_warm, s2_scree_slate, smoothstep(0.40, 0.72, s2_talus) * 0.56) + (grain_n - 0.5) * 0.015;
 	if (s3_w < 0.99) {
 		float lichen_n = smoothstep(0.52, 0.74, vnoise3(cp * 0.018 + vec3(8.4, -3.1, 4.9)));
-		s2_scree = mix(s2_scree, vec3(0.162, 0.188, 0.130), lichen_n * 0.36 * (1.0 - s3_w));
+		s2_scree = mix(s2_scree, vec3(0.124, 0.148, 0.102), lichen_n * 0.36 * (1.0 - s3_w));
 	}
 
 	// STAGE III: Cold frost-rimed steel-blue granite underlying alpine snowfields
@@ -269,8 +272,8 @@ void fragment() {
 
 	vec3 steep_rock = mix(mix(s2_steep, s3_steep, s3_w), s4_steep, s4_w);
 	vec3 scree_rock = mix(mix(s2_scree, s3_scree, s3_w), s4_scree, s4_w);
-	// Let darker stratified granite cliff faces emerge clearly on steep 38-55 deg Stage II climbing slopes
-	float rock_flat_f = mix(smoothstep(0.56, 0.84, ny), flat_f, s3_w);
+	// Let darker stratified granite cliff ribs emerge clearly on medium-to-steep Stage II climbing slopes
+	float rock_flat_f = mix(smoothstep(0.62, 0.87, ny), flat_f, s3_w);
 	vec3 col = mix(steep_rock, scree_rock, rock_flat_f);
 	float green_dom = 0.0;
 	float earth_dom = 0.0;
@@ -453,16 +456,16 @@ void fragment() {
 		col = mix(col, cave_rock, overhang_w * 0.70);
 	}
 
-	// Tactile surface detail (richer turf weave & loam/gravel grit in Stage I, clean subtle mineral grain on Stage II-IV rock)
+	// Tactile surface detail (richer turf weave & loam/gravel grit in Stage I, crisp mineral rock grain & wind sastrugi in Stages II-IV)
 	float tex_on = clamp(g_terrain_tex_enabled, 0.0, 1.0);
 	float s1_ground = clamp(max(green_dom, earth_dom), 0.0, 1.0);
-	float close_clean = mix(smoothstep(2.5, 10.0, cam_dist), smoothstep(0.5, 2.4, cam_dist), s1_ground);
-	float dist_atten = close_clean * mix(0.12, mix(0.36, 0.88, s1_ground), 1.0 - smoothstep(26.0, 195.0, cam_dist)) * tex_on;
+	float close_clean = mix(smoothstep(2.0, 8.5, cam_dist), smoothstep(0.5, 2.4, cam_dist), s1_ground);
+	float dist_atten = close_clean * mix(0.14, mix(0.52, 0.88, s1_ground), 1.0 - smoothstep(26.0, 195.0, cam_dist)) * tex_on;
 	float surface_pat = 0.5;
 	if (dist_atten > 0.01 && ice_w < 0.45) {
 		vec3 bw = pow(abs(wn), vec3(6.0));
 		bw /= max(0.001, bw.x + bw.y + bw.z);
-		float det_uv_scale = mix(0.12, 0.22, s1_ground);
+		float det_uv_scale = mix(0.11, 0.22, s1_ground);
 		vec3 det_x = texture(u_detail_tex, wp.zy * det_uv_scale).rgb;
 		vec3 det_y = texture(u_detail_tex, wp.xz * det_uv_scale).rgb;
 		vec3 det_z = texture(u_detail_tex, wp.xy * det_uv_scale).rgb;
@@ -472,9 +475,32 @@ void fragment() {
 		surface_pat = mix(det.g, det.r, green_dom);
 		surface_pat = mix(surface_pat, det.g, trail_dom * 0.85);
 		surface_pat = mix(surface_pat, det.b, rock_w * 0.82);
-		float grain_str = mix(0.12, mix(0.34, 0.44, max(earth_dom, trail_dom)), s1_ground);
-		float shade_mod = 1.0 + (surface_pat - 0.5) * grain_str * dist_atten * (1.0 - snow_mix * 0.78);
+		float grain_str = mix(0.24, mix(0.34, 0.44, max(earth_dom, trail_dom)), s1_ground);
+		float shade_mod = 1.0 + (surface_pat - 0.5) * grain_str * dist_atten * (1.0 - snow_mix * 0.76);
 		col *= shade_mod;
+
+		// Subtle triplanar micro-rock normal relief on close-range Stage II-IV bare rock & scree
+		float bare_rock_bump = (1.0 - s1_ground) * (1.0 - snow_mix) * (1.0 - smoothstep(28.0, 96.0, cam_dist)) * close_clean * tex_on;
+		if (bare_rock_bump > 0.01) {
+			vec2 nx_s = texture(u_normal_tex, wp.zy * 0.13).rg * 2.0 - 1.0;
+			vec2 ny_s = texture(u_normal_tex, wp.xz * 0.13).rg * 2.0 - 1.0;
+			vec2 nz_s = texture(u_normal_tex, wp.xy * 0.13).rg * 2.0 - 1.0;
+			vec3 rock_n_pert = vec3(0.0, nx_s.y, nx_s.x) * bw.x + vec3(ny_s.x, 0.0, ny_s.y) * bw.y + vec3(nz_s.x, nz_s.y, 0.0) * bw.z;
+			wn = normalize(wn + rock_n_pert * (0.14 * bare_rock_bump));
+		}
+	}
+
+	// Wind-carved directional snow sastrugi ripples across Stage III-IV snowfields (tactile windswept light catch!)
+	if (snow_mix > 0.12 && tex_on > 0.05) {
+		float sas_fade = snow_mix * (1.0 - smoothstep(42.0, 165.0, cam_dist)) * smoothstep(2.0, 7.5, cam_dist) * tex_on;
+		if (sas_fade > 0.01) {
+			vec2 w_dir = normalize(vec2(-0.72, 0.69));
+			vec2 w_perp = vec2(-w_dir.y, w_dir.x);
+			float u_w = dot(wp.xz, w_dir);
+			float v_w = dot(wp.xz, w_perp);
+			float sas_wave = cos(v_w * 0.42 + sin(u_w * 0.10) * 2.4) * 0.64 + cos(v_w * 0.88 - u_w * 0.16) * 0.36;
+			wn = normalize(wn + vec3(w_perp.x * sas_wave, 0.0, w_perp.y * sas_wave) * (0.058 * sas_fade));
+		}
 	}
 
 	// Terrain Lab walkability slope heatmap overlay (0 = off in game)
