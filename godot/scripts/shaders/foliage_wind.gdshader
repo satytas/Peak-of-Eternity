@@ -34,6 +34,8 @@ uniform float u_above_cloud_fog = 0.0;
 uniform float u_night_mix = 0.0;
 uniform float u_storm_strength = 0.0;
 
+global uniform vec3 g_world_origin;
+
 varying vec3 v_raw_world_pos;
 varying float v_tree_var;
 
@@ -55,8 +57,8 @@ float fog_noise2d(vec2 p) {
 }
 
 void vertex() {
-	vec3 inst_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	vec3 w_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 inst_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz + g_world_origin;
+	vec3 w_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz + g_world_origin;
 	float sway_w = (0.18 + 0.82 * clamp(UV.y, 0.0, 1.0)) * clamp(0.35 + VERTEX.y * 0.09, 0.25, 1.15);
 	float gust = u_wind_strength + u_storm_strength * 0.55;
 	float ph = TIME * (1.55 + u_storm_strength * 2.1) + w_pos.x * 0.19 + w_pos.z * 0.15;
@@ -98,8 +100,9 @@ void fragment() {
 	float eff_depth = cam_dist * (1.0 + side_boost * 1.05);
 	float base_fog = 1.0 - exp(-u_fog_density * u_fog_density * eff_depth * eff_depth);
 
-	float wisp_a = fog_noise2d(v_raw_world_pos.xz * 0.0085 + vec2(TIME * 0.028, -TIME * 0.014));
-	float wisp_b = fog_noise2d(vec2(v_raw_world_pos.x * 0.018 - TIME * 0.036, v_raw_world_pos.y * 0.022 + v_raw_world_pos.z * 0.011));
+	vec3 true_wp = v_raw_world_pos + g_world_origin;
+	float wisp_a = fog_noise2d(true_wp.xz * 0.0085 + vec2(TIME * 0.028, -TIME * 0.014));
+	float wisp_b = fog_noise2d(vec2(true_wp.x * 0.018 - TIME * 0.036, true_wp.y * 0.022 + true_wp.z * 0.011));
 	float mist_tex = wisp_a * 0.62 + wisp_b * 0.38;
 
 	float approach_w = clamp(u_approach_fog, 0.0, 1.0);
@@ -113,7 +116,7 @@ void fragment() {
 	float ramp_raw = smoothstep(fog_start_dist, fog_end_dist, cam_dist + side_boost * 85.0);
 	float horizon_fog = pow(ramp_raw, 1.35) * clamp(u_fog_enabled, 0.0, 1.0);
 
-	float below_cloud_veil = u_above_cloud_fog * (1.0 - smoothstep(u_cloud_top - 65.0, u_cloud_top - 4.0, v_raw_world_pos.y));
+	float below_cloud_veil = u_above_cloud_fog * (1.0 - smoothstep(u_cloud_top - 65.0, u_cloud_top - 4.0, true_wp.y));
 
 	float final_fog = clamp(max(max(base_fog, horizon_fog), below_cloud_veil), 0.0, 1.0);
 

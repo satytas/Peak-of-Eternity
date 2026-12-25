@@ -98,6 +98,7 @@ var _cloud_slice_idx: int = 0
 var _cloud_puffs_initialized: bool = false
 var _side_mist_hidden: bool = false
 var _front_mist_hidden: bool = false
+var _last_sun_t: float = -1.0
 
 
 func _ready() -> void:
@@ -156,9 +157,14 @@ func _ensure_env_and_sun() -> void:
 	sun_light.light_color = Color.html("#ffe0b4")
 	sun_light.light_energy = 1.16
 	sun_light.shadow_enabled = true
-	sun_light.directional_shadow_max_distance = 160.0
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun_light.directional_shadow_max_distance = 360.0
+	sun_light.directional_shadow_split_1 = 0.06
+	sun_light.directional_shadow_split_2 = 0.18
+	sun_light.directional_shadow_split_3 = 0.46
+	sun_light.directional_shadow_fade_start = 0.82
 	sun_light.directional_shadow_blend_splits = true
-	sun_light.directional_shadow_pancake_size = 25.0
+	sun_light.directional_shadow_pancake_size = 28.0
 	sun_light.shadow_bias = 0.08
 	sun_light.shadow_normal_bias = 1.15
 	sun_light.shadow_blur = 0.22
@@ -176,6 +182,7 @@ func _ensure_global_shader_params() -> void:
 		["g_fog_color", RenderingServer.GLOBAL_VAR_TYPE_COLOR, Color(0.604, 0.722, 0.831, 1.0)],
 		["g_fog_density", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0024],
 		["g_render_distance", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 750.0],
+		["g_vista_distance", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 5200.0],
 		["g_horizon_fade_start", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.56],
 		["g_approach_fog", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
 		["g_fog_wall_near", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 420.0],
@@ -194,6 +201,10 @@ func _ensure_global_shader_params() -> void:
 		["g_terrain_tex_enabled", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.0],
 		["g_poly_faceting", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.85],
 		["g_terrain_debug_mode", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
+		["g_world_origin", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.ZERO],
+		["g_rover_pos", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, -9999.0, 0.0)],
+		["g_rover_right", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(1.0, 0.0, 0.0)],
+		["g_rover_fwd", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, 0.0, -1.0)],
 	]
 	for d in defs:
 		var pname: String = str(d[0])
@@ -340,6 +351,7 @@ func setup(_settings: AscentSettings) -> void:
 	star_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	star_mat.albedo_texture = soft_dot_tex
 	star_mat.disable_fog = true
+	star_mat.render_priority = -2
 	star_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.0)
 
 	var star_mesh := MultiMesh.new()
@@ -359,7 +371,7 @@ func setup(_settings: AscentSettings) -> void:
 	stars_mm.multimesh = star_mesh
 	stars_mm.material_override = star_mat
 	stars_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	stars_mm.extra_cull_margin = 2500.0
+	stars_mm.extra_cull_margin = 18000.0
 	add_child(stars_mm)
 
 	# 420 Blowing Snow Particles with soft circular dot texture
@@ -535,7 +547,7 @@ func build_stages(bounds: AscentSettings.StageBounds) -> Array[StageSpec]:
 		StageSpec.new(-40.0, Color.html("#adc3d4"), 0.00225, Color.html("#f2e6d8"), 1.22, "Stage I", "The Timberline Base"),
 		StageSpec.new(bounds.II, Color.html("#6e8297"), 0.00072, Color.html("#dce8f5"), 1.14, "Stage II", "The Granite Slopes"),
 		StageSpec.new(bounds.III, Color.html("#8ea3b8"), 0.0, Color.html("#eef6ff"), 1.12, "Stage III", "Frozen Ridge & Storm"),
-		StageSpec.new(bounds.IV, Color.html("#131d38"), 0.00148, Color.html("#b8d4ff"), 0.90, "Stage IV", "Above the Clouds"),
+		StageSpec.new(bounds.IV, Color.html("#0d1630"), 0.00112, Color.html("#b8d4ff"), 0.90, "Stage IV", "Above the Clouds"),
 	]
 
 
@@ -547,6 +559,21 @@ func get_stage_info(elev: float, bounds: AscentSettings.StageBounds) -> Dictiona
 			active_idx = i
 			break
 	return {"index": active_idx, "spec": stages[active_idx], "stages": stages}
+
+
+func on_origin_shifted(delta: Vector3) -> void:
+	if delta == Vector3.ZERO:
+		return
+	for i in snow_positions.size():
+		snow_positions[i] -= delta
+	for i in forest_positions.size():
+		forest_positions[i] -= delta
+	for cp in cloud_puffs:
+		cp.sprite.position -= delta
+	for sm in side_mist_sprites:
+		sm.sprite.position -= delta
+	for fm in front_mist_sprites:
+		fm.sprite.position -= delta
 
 
 func update_atmosphere(
@@ -562,20 +589,27 @@ func update_atmosphere(
 	storm_dir_z: float,
 	shared_materials: Array[ShaderMaterial],
 	settings: AscentSettings,
-	bounds: AscentSettings.StageBounds
+	bounds: AscentSettings.StageBounds,
+	world_origin: Vector3 = Vector3.ZERO
 ) -> Dictionary:
-	var want_far: float = maxf(6500.0, settings.render_distance * 2.0)
+	var want_far: float = maxf(24000.0, settings.render_distance * 4.0)
 	if not is_equal_approx(camera.far, want_far):
 		camera.far = want_far
 
-	var star_scale: float = 3.2
+	# Star dome at ~12.5km (520 * 24.0) with render_priority=-2: strictly BEHIND all live terrain & 3D distant mountain!
+	var star_scale: float = 24.0
 	stars_mm.position = camera.global_position
 	stars_mm.scale = Vector3.ONE * star_scale
 
 	var stage1_sun_t: float = clampf(elev / maxf(1.0, bounds.II * 1.4), 0.0, 1.0)
-	var sun_off_x: float = lerpf(148.0, 110.0, stage1_sun_t)
-	var sun_off_y: float = lerpf(86.0, 165.0, stage1_sun_t)
-	sun_light.look_at_from_position(Vector3(px + sun_off_x, py + sun_off_y, pz + 95.0), Vector3(px, py, pz), Vector3.UP)
+	# Keep DirectionalLight3D fixed at origin & only update angle on real elevation changes
+	# so shadow-map texels NEVER swim/shimmer over the parked rover!
+	if _last_sun_t < 0.0 or absf(stage1_sun_t - _last_sun_t) > 0.004:
+		_last_sun_t = stage1_sun_t
+		var sun_off_x: float = lerpf(148.0, 110.0, stage1_sun_t)
+		var sun_off_y: float = lerpf(86.0, 165.0, stage1_sun_t)
+		sun_light.look_at_from_position(Vector3(sun_off_x, sun_off_y, 95.0), Vector3.ZERO, Vector3.UP)
+		sun_light.position = Vector3.ZERO
 
 	var cam_pos: Vector3 = camera.global_position
 	var cam_yaw: float = camera.rotation.y
@@ -609,13 +643,15 @@ func update_atmosphere(
 	var density: float = (a.density + (b.density - a.density) * t) * eff_fog_curve
 
 	# Stage I (30% / 20% / 40% / OFF) and Stage II (30% / 25% / 40% / OFF); Stage III = 0% calm fog
+	# Scale fog wall distances proportionally when Render Distance > 650m so 1,000m+ draw distance stays clear and expansive
+	var rd_scale: float = maxf(1.0, settings.render_distance / 650.0)
 	var s1_strengths: Array[float] = [0.45, 0.32, 0.56]
-	var wall_nears_s1: Array[float] = [300.0, 370.0, 250.0]
-	var wall_fars_s1: Array[float] = [550.0, 640.0, 490.0]
+	var wall_nears_s1: Array[float] = [300.0 * rd_scale, 370.0 * rd_scale, 250.0 * rd_scale]
+	var wall_fars_s1: Array[float] = [550.0 * rd_scale, 640.0 * rd_scale, 490.0 * rd_scale]
 
 	var s2_strengths: Array[float] = [0.38, 0.32, 0.50]
-	var wall_nears_s2: Array[float] = [340.0, 370.0, 260.0]
-	var wall_fars_s2: Array[float] = [610.0, 650.0, 515.0]
+	var wall_nears_s2: Array[float] = [340.0 * rd_scale, 370.0 * rd_scale, 260.0 * rd_scale]
+	var wall_fars_s2: Array[float] = [610.0 * rd_scale, 650.0 * rd_scale, 515.0 * rd_scale]
 
 	var approach_fog: float = 0.0
 	var mist_band_y: float = bounds.II - 38.0
@@ -676,7 +712,7 @@ func update_atmosphere(
 	# Extra Stage IV mist above the cloud sea & along upper night reaches
 	var above_cloud_mist: float = AscentMath.smoothstep_val(cloud_top - 12.0, cloud_top + 42.0, elev) * (1.0 - AscentMath.smoothstep_val(cloud_top + 140.0, cloud_top + 340.0, elev))
 	if above_cloud_mist > 0.01:
-		density += above_cloud_mist * 0.00085 * settings.fog_density
+		density += above_cloud_mist * 0.00042 * settings.fog_density
 
 	if storm_strength > 0.01:
 		fog_color = fog_color.lerp(Color.html("#c5d5e6"), storm_strength * 0.55)
@@ -695,13 +731,16 @@ func update_atmosphere(
 		cloud_lit = cloud_lit.lerp(Color.html("#c5d5e6"), storm_strength * 0.45)
 		cloud_shadow = cloud_shadow.lerp(Color.html("#8ea3ba"), storm_strength * 0.45)
 
-	# Snap all 5 Sea of Clouds strata to vertex grid step so billow waves never swim during movement
-	var snap_x: float = snappedf(px, CLOUD_GRID_STEP)
-	var snap_z: float = snappedf(pz, CLOUD_GRID_STEP)
+	var rx: float = px - world_origin.x
+	var ry: float = py - world_origin.y
+	var rz: float = pz - world_origin.z
+	# Snap all Sea of Clouds strata to world vertex grid step in render space so billow waves never swim!
+	var snap_x: float = snappedf(px, CLOUD_GRID_STEP) - world_origin.x
+	var snap_z: float = snappedf(pz, CLOUD_GRID_STEP) - world_origin.z
 	for li in cloud_layers.size():
 		var c_inst: MeshInstance3D = cloud_layers[li]
 		var c_mat: ShaderMaterial = cloud_mats[li]
-		c_inst.position = Vector3(snap_x, cloud_top + cloud_layer_offsets[li], snap_z)
+		c_inst.position = Vector3(snap_x, cloud_top - world_origin.y + cloud_layer_offsets[li], snap_z)
 		c_mat.set_shader_parameter("u_cam_pos", cam_pos)
 		c_mat.set_shader_parameter("u_cam_right", cam_right)
 		c_mat.set_shader_parameter("u_cam_fwd", cam_fwd)
@@ -724,7 +763,7 @@ func update_atmosphere(
 
 	# Update clustered 3D cumulus puffs across the mountain sky & cloud deck (time-sliced 1/4 per frame after init)
 	var puff_base_alpha: float = clampf(0.26 + cloud_cover_scale * 0.24 + in_clouds * 0.18, 0.22, 0.62)
-	var cam_above_deck_mix: float = AscentMath.smoothstep_val(cloud_top - 140.0, cloud_top + 40.0, cam_pos.y)
+	var cam_above_deck_mix: float = AscentMath.smoothstep_val(cloud_top - 140.0, cloud_top + 40.0, cam_pos.y + world_origin.y)
 	var puff_count: int = cloud_puffs.size()
 	var puff_start: int = 0 if not _cloud_puffs_initialized else _cloud_slice_idx
 	var puff_step: int = 1 if not _cloud_puffs_initialized else 4
@@ -733,12 +772,14 @@ func update_atmosphere(
 		var cp: CloudPuffData = cloud_puffs[pi]
 		var rel_x: float = fposmod(cp.off_x + time_sec * cp.speed_x - px + 2600.0, 5200.0) - 2600.0
 		var rel_z: float = fposmod(cp.off_z + sin(time_sec * 0.08 + cp.phase) * 26.0 - pz + 5900.0, 6800.0) - 5900.0
-		var puff_pos := Vector3(px + rel_x, cloud_top + cp.off_y + sin(time_sec * 0.14 + cp.phase) * 3.5, pz + rel_z)
+		var puff_world_y: float = cloud_top + cp.off_y + sin(time_sec * 0.14 + cp.phase) * 3.5
+		var puff_world_z: float = pz + rel_z
+		var puff_pos := Vector3(rx + rel_x, puff_world_y - world_origin.y, rz + rel_z)
 		cp.sprite.position = puff_pos
 		var d_puff: float = cam_pos.distance_to(puff_pos)
-		var mtn_z_p: float = AscentTerrainGen.compute_base_mountain_z(puff_pos.y, settings.overall_steepness, bounds)
-		var front_mtn: float = lerpf(AscentMath.smoothstep_val(mtn_z_p - 150.0, mtn_z_p + 120.0, puff_pos.z), 1.0, cam_above_deck_mix)
-		var mtn_dense: float = lerpf(0.70, 1.32, AscentMath.smoothstep_val(-1200.0, -5600.0, puff_pos.z))
+		var mtn_z_p: float = AscentTerrainGen.compute_base_mountain_z(puff_world_y, settings.overall_steepness, bounds)
+		var front_mtn: float = lerpf(AscentMath.smoothstep_val(mtn_z_p - 150.0, mtn_z_p + 120.0, puff_world_z), 1.0, cam_above_deck_mix)
+		var mtn_dense: float = lerpf(0.70, 1.32, AscentMath.smoothstep_val(-1200.0, -5600.0, puff_world_z))
 		var pa: float = clampf(puff_base_alpha * mtn_dense, 0.0, 0.74) * front_mtn * AscentMath.smoothstep_val(48.0, 145.0, d_puff) * AscentMath.smoothstep_val(7600.0, 4800.0, d_puff)
 		if pa < 0.008:
 			cp.sprite.visible = false
@@ -763,9 +804,9 @@ func update_atmosphere(
 			sm.dz += sm.speed * dt * 0.35
 			if sm.dz > 20.0:
 				sm.dz = -95.0
-			var sx: float = px + sm.side * (sm.dist_x + sin(time_sec * 0.2 + sm.phase) * 14.0)
-			var sy: float = py + sm.dy + cos(time_sec * 0.17 + sm.phase) * 4.0
-			var sz: float = pz + sm.dz
+			var sx: float = rx + sm.side * (sm.dist_x + sin(time_sec * 0.2 + sm.phase) * 14.0)
+			var sy: float = ry + sm.dy + cos(time_sec * 0.17 + sm.phase) * 4.0
+			var sz: float = rz + sm.dz
 			sm.sprite.position = Vector3(sx, sy, sz)
 			var d_cam: float = cam_pos.distance_to(sm.sprite.position)
 			var m_alpha: float = 0.24 * mist_active * AscentMath.smoothstep_val(24.0, 62.0, d_cam)
@@ -786,7 +827,7 @@ func update_atmosphere(
 		for fm in front_mist_sprites:
 			var drift_x: float = fm.dist_x + sin(time_sec * 0.14 * fm.speed * 0.2 + fm.phase) * 28.0
 			var drift_y: float = fm.dy + cos(time_sec * 0.18 + fm.phase) * 6.0
-			var fx_pos := Vector3(px + drift_x, py + drift_y, pz + fm.dz)
+			var fx_pos := Vector3(rx + drift_x, ry + drift_y, rz + fm.dz)
 			fm.sprite.position = fx_pos
 			var df: float = cam_pos.distance_to(fx_pos)
 			var fa: float = 0.08 * approach_fog * AscentMath.smoothstep_val(90.0, 180.0, df)
@@ -808,9 +849,9 @@ func update_atmosphere(
 		var snow_mesh := snow_mm.multimesh
 		for i in PARTICLE_COUNT:
 			var p: Vector3 = snow_positions[i]
-			p.x = px + (fposmod(p.x + dt * snow_wind * (storm_dir_x if storm_strength > 0.15 else 1.0) - px + 26.0, 52.0) - 26.0)
-			p.y = py + (fposmod(p.y - dt * (1.1 + storm_strength * 1.6) - py + 16.0, 32.0) - 16.0)
-			p.z = pz + (fposmod(p.z + dt * (storm_dir_z * snow_wind if storm_strength > 0.15 else sin(time_sec + float(i)) * 0.55) - pz + 26.0, 52.0) - 26.0)
+			p.x = rx + (fposmod(p.x + dt * snow_wind * (storm_dir_x if storm_strength > 0.15 else 1.0) - rx + 26.0, 52.0) - 26.0)
+			p.y = ry + (fposmod(p.y - dt * (1.1 + storm_strength * 1.6) - ry + 16.0, 32.0) - 16.0)
+			p.z = rz + (fposmod(p.z + dt * (storm_dir_z * snow_wind if storm_strength > 0.15 else sin(time_sec + float(i)) * 0.55) - rz + 26.0, 52.0) - 26.0)
 			snow_positions[i] = p
 			var d_lens: float = cam_pos.distance_to(p)
 			var flake_scale: float = AscentMath.smoothstep_val(2.2, 4.5, d_lens)
@@ -836,7 +877,10 @@ func update_atmosphere(
 
 	var cur_sky_curve: float = lerpf(0.16, 0.34, approach_fog)
 	env.background_color = fog_color
-	env.ambient_light_energy = lerpf(0.88, 1.01, maxf(night_mix, stage1_sun_t * 0.35))
+	# Cool snow-reflected moonlight fill illuminates shaded sides in Stage III-IV instead of crushing to pure black!
+	env.ambient_light_sky_contribution = lerpf(0.92, 0.32, night_mix)
+	env.ambient_light_color = Color.html("#8ca6c2").lerp(Color.html("#4d6c9c"), night_mix)
+	env.ambient_light_energy = lerpf(0.88, 1.18, maxf(night_mix, stage1_sun_t * 0.35))
 	sun_light.light_color = a.sun.lerp(b.sun, t)
 	sun_light.light_energy = lerpf(a.sun_energy, b.sun_energy, t)
 
@@ -861,9 +905,9 @@ func update_atmosphere(
 		var f_mesh := forest_mm.multimesh
 		for i in FOREST_PARTICLE_COUNT:
 			var fp: Vector3 = forest_positions[i]
-			fp.x = px + (fposmod(fp.x + dt * f_wind_x - px + 24.0, 48.0) - 24.0)
-			fp.y = py + (fposmod(fp.y + dt * (-0.95 + sin(time_sec * 1.2 + float(i)) * 0.30) - py + 13.0, 26.0) - 13.0)
-			fp.z = pz + (fposmod(fp.z + dt * (1.1 + cos(time_sec * 1.1 + float(i) * 0.7) * 0.6) - pz + 24.0, 48.0) - 24.0)
+			fp.x = rx + (fposmod(fp.x + dt * f_wind_x - rx + 24.0, 48.0) - 24.0)
+			fp.y = ry + (fposmod(fp.y + dt * (-0.95 + sin(time_sec * 1.2 + float(i)) * 0.30) - ry + 13.0, 26.0) - 13.0)
+			fp.z = rz + (fposmod(fp.z + dt * (1.1 + cos(time_sec * 1.1 + float(i) * 0.7) * 0.6) - rz + 24.0, 48.0) - 24.0)
 			forest_positions[i] = fp
 			var d_lens_f: float = cam_pos.distance_to(fp)
 			var f_sc: float = AscentMath.smoothstep_val(2.0, 4.2, d_lens_f)
@@ -880,12 +924,12 @@ func update_atmosphere(
 		for bi in BIRD_COUNT:
 			var bd: CircleBirdData = bird_data[bi]
 			var orbit_y: float = clampf(bd.orbit_y, 20.0, maxf(28.0, bounds.II - 4.0))
-			var anchor_x: float = px + (fposmod(bd.off_x - px + 180.0, 360.0) - 180.0)
-			var anchor_z: float = AscentTerrainGen.compute_base_mountain_z(orbit_y, settings.overall_steepness, bounds)
+			var anchor_x: float = rx + (fposmod(bd.off_x - px + 180.0, 360.0) - 180.0)
+			var anchor_z: float = AscentTerrainGen.compute_base_mountain_z(orbit_y, settings.overall_steepness, bounds) - world_origin.z
 			var ang: float = bd.phase + time_sec * bd.speed
 			var b_pos := Vector3(
 				anchor_x + cos(ang) * bd.radius,
-				orbit_y + bd.z_above_slope + sin(ang * 2.0 + bd.phase) * 2.6,
+				orbit_y - world_origin.y + bd.z_above_slope + sin(ang * 2.0 + bd.phase) * 2.6,
 				anchor_z + sin(ang) * bd.radius * 0.65
 			)
 			var vel_b := Vector3(
@@ -913,21 +957,24 @@ func update_atmosphere(
 
 	# Update global shader uniforms so instanced VoxelLodTerrain chunk materials stay 100% live every frame
 	RenderingServer.global_shader_parameter_set("g_cam_pos", cam_pos)
+	RenderingServer.global_shader_parameter_set("g_world_origin", world_origin)
 	RenderingServer.global_shader_parameter_set("g_cam_right", cam_right)
 	RenderingServer.global_shader_parameter_set("g_side_fog_strength", side_fog_strength)
 	RenderingServer.global_shader_parameter_set("g_side_fog_start_angle", settings.side_fog_start_angle)
-	RenderingServer.global_shader_parameter_set("g_fog_color", fog_color)
+	var vista_dist: float = settings.render_distance
+	RenderingServer.global_shader_parameter_set("g_fog_color", fog_color.srgb_to_linear())
 	RenderingServer.global_shader_parameter_set("g_fog_density", density)
 	RenderingServer.global_shader_parameter_set("g_render_distance", settings.render_distance)
+	RenderingServer.global_shader_parameter_set("g_vista_distance", vista_dist)
 	RenderingServer.global_shader_parameter_set("g_horizon_fade_start", horizon_fade_start)
 	RenderingServer.global_shader_parameter_set("g_approach_fog", approach_fog)
 	RenderingServer.global_shader_parameter_set("g_fog_wall_near", wall_near_dist)
 	RenderingServer.global_shader_parameter_set("g_fog_wall_far", wall_far_dist)
 	RenderingServer.global_shader_parameter_set("g_fog_enabled", fog_enabled_f)
-	RenderingServer.global_shader_parameter_set("g_sky_top_color", sky_top)
+	RenderingServer.global_shader_parameter_set("g_sky_top_color", sky_top.srgb_to_linear())
 	RenderingServer.global_shader_parameter_set("g_sky_curve", cur_sky_curve)
-	RenderingServer.global_shader_parameter_set("g_mist_lit_color", mist_lit_col)
-	RenderingServer.global_shader_parameter_set("g_mist_shadow_color", mist_shadow_col)
+	RenderingServer.global_shader_parameter_set("g_mist_lit_color", mist_lit_col.srgb_to_linear())
+	RenderingServer.global_shader_parameter_set("g_mist_shadow_color", mist_shadow_col.srgb_to_linear())
 	RenderingServer.global_shader_parameter_set("g_cloud_top", cloud_top)
 	RenderingServer.global_shader_parameter_set("g_above_cloud_fog", night_mix)
 	RenderingServer.global_shader_parameter_set("g_night_mix", night_mix)

@@ -3,6 +3,8 @@ render_mode blend_mix, depth_draw_never, cull_back, unshaded;
 
 uniform sampler2D u_depth_tex : hint_depth_texture, filter_nearest;
 
+global uniform vec3 g_world_origin;
+
 uniform vec3 u_cam_pos = vec3(0.0);
 uniform vec2 u_cam_right = vec2(1.0, 0.0);
 uniform vec2 u_cam_fwd = vec2(0.0, -1.0);
@@ -70,8 +72,11 @@ void fragment() {
 		discard;
 	}
 
+	vec3 true_wp = v_raw_world_pos + g_world_origin;
+	vec3 true_cam_pos = u_cam_pos + g_world_origin;
+
 	// Distant silhouette only belongs above the player's current elevation and below Stage IV
-	float dist_view_mask = 1.0 - smoothstep(u_snow_line_y + 90.0, u_cloud_top_y - 240.0, u_cam_pos.y);
+	float dist_view_mask = 1.0 - smoothstep(u_snow_line_y + 90.0, u_cloud_top_y - 240.0, true_cam_pos.y);
 	float above_cam_mask = smoothstep(u_cam_pos.y - 45.0, u_cam_pos.y + 75.0, v_raw_world_pos.y);
 	if (dist_view_mask <= 0.005 || above_cam_mask <= 0.005) {
 		discard;
@@ -93,16 +98,16 @@ void fragment() {
 	vec3 n_w = normalize(v_world_norm);
 	vec3 sun_dir = normalize(vec3(0.68, 0.48, 0.55));
 	float ndotl = clamp(dot(n_w, sun_dir) * 0.56 + 0.44, 0.0, 1.0);
-	float strata = sil_noise2d(vec2(v_raw_world_pos.x * 0.0036, v_raw_world_pos.y * 0.0095 + v_raw_world_pos.x * 0.0012));
+	float strata = sil_noise2d(vec2(true_wp.x * 0.0036, true_wp.y * 0.0095 + true_wp.x * 0.0012));
 	float face_lit = smoothstep(0.18, 0.84, ndotl * 0.86 + (strata - 0.5) * 0.22);
 
 	// Blur high-altitude micro-contrast progressively toward the summit so the peak gets softer/blurrier as it goes up
-	float top_blur = smoothstep(u_cloud_top_y + 260.0, u_cloud_top_y + 2320.0, v_raw_world_pos.y);
+	float top_blur = smoothstep(u_cloud_top_y + 260.0, u_cloud_top_y + 2320.0, true_wp.y);
 	face_lit = mix(face_lit, 0.52, top_blur * 0.58);
 
 	// Lower slopes reflect real stone & granite (and muted pine-earth near Stage I); snow starts only above snow line
 	float slope_flat = clamp(n_w.y, 0.0, 1.0);
-	float forest_stone_t = smoothstep(u_stage2_y - 45.0, u_stage2_y + 95.0, v_raw_world_pos.y);
+	float forest_stone_t = smoothstep(u_stage2_y - 45.0, u_stage2_y + 95.0, true_wp.y);
 	vec3 lower_earth_shadow = vec3(0.09, 0.13, 0.11);
 	vec3 lower_earth_lit = vec3(0.16, 0.21, 0.18);
 	vec3 granite_shadow = vec3(0.13, 0.14, 0.17);
@@ -113,7 +118,7 @@ void fragment() {
 	vec3 rock_day = mix(stone_shadow, stone_lit, face_lit);
 
 	// Snow builds naturally above snow line on ridges/slopes while steeper granite ribs stay visible dark stone
-	float snow_band = smoothstep(u_snow_line_y + 10.0, u_snow_line_y + 520.0, v_raw_world_pos.y + (strata - 0.5) * 180.0);
+	float snow_band = smoothstep(u_snow_line_y + 10.0, u_snow_line_y + 520.0, true_wp.y + (strata - 0.5) * 180.0);
 	float cliff_cut = smoothstep(0.26, 0.68, slope_flat * 0.72 + strata * 0.34);
 	float snow_mask = clamp(snow_band * cliff_cut * (0.42 + 0.58 * face_lit), 0.0, 1.0);
 	snow_mask = mix(snow_mask, snow_band * 0.78, top_blur * 0.45);
@@ -133,23 +138,23 @@ void fragment() {
 	// 2. Deeper atmospheric fogginess + progressive upper-peak aerial dissolve + lateral wing fade
 	float far_haze = smoothstep(u_render_distance * 2.4, u_render_distance * 8.6, cam_dist) * 0.38;
 	float upper_dissolve = top_blur * 0.66;
-	float lat_wing_fade = smoothstep(1900.0, 2750.0, abs(v_raw_world_pos.x - u_lod_center.x));
+	float lat_wing_fade = smoothstep(1900.0, 2750.0, abs(true_wp.x - u_lod_center.x));
 
 	float storm_damp = 1.0 - clamp(u_storm_strength * 0.80, 0.0, 0.80);
 	float fog_veil = mix(0.62, 0.46, clamp(u_approach_fog, 0.0, 1.0));
 	float sil_strength = seam_reveal * (1.0 - max(max(upper_dissolve, far_haze), lat_wing_fade)) * fog_veil * storm_damp;
 
 	// Blend the atmospheric fog backdrop seamlessly from the stage's exact horizon_haze_col near the border into sky_match_col above
-	float upper_sky_t = smoothstep(u_cloud_top_y - 260.0, u_cloud_top_y + 1500.0, v_raw_world_pos.y);
+	float upper_sky_t = smoothstep(u_cloud_top_y - 260.0, u_cloud_top_y + 1500.0, true_wp.y);
 	vec3 base_sky_fog = mix(horizon_haze_col, sky_match_col, clamp(max(upper_sky_t, lat_wing_fade), 0.0, 1.0));
 	vec3 final_col = mix(base_sky_fog, sil_tint, sil_strength);
 
 	// Blur/feather the upper mountain silhouette outline into the sky (zero sharp summit polygon cutout)
-	float upper_rim_w = smoothstep(u_cloud_top_y + 60.0, u_cloud_top_y + 1700.0, v_raw_world_pos.y);
+	float upper_rim_w = smoothstep(u_cloud_top_y + 60.0, u_cloud_top_y + 1700.0, true_wp.y);
 	float rim_dot = abs(dot(n_w, view_dir));
 	float rim_soften = mix(1.0, smoothstep(0.02, 0.32, rim_dot), upper_rim_w * 0.85);
-	float summit_fade = 1.0 - smoothstep(u_cloud_top_y + 1550.0, u_cloud_top_y + 2450.0, v_raw_world_pos.y) * 0.55;
-	float lat_edge_alpha = 1.0 - smoothstep(2350.0, 2820.0, abs(v_raw_world_pos.x - u_lod_center.x));
+	float summit_fade = 1.0 - smoothstep(u_cloud_top_y + 1550.0, u_cloud_top_y + 2450.0, true_wp.y) * 0.55;
+	float lat_edge_alpha = 1.0 - smoothstep(2350.0, 2820.0, abs(true_wp.x - u_lod_center.x));
 
 	ALBEDO = final_col;
 	ALPHA = clamp(dist_view_mask * above_cam_mask * lat_edge_alpha * rim_soften * summit_fade, 0.0, 1.0);

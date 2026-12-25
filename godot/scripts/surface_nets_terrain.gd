@@ -10,8 +10,8 @@ extends Node3D
 
 const SurfaceNetsMesherScript = preload("res://scripts/surface_nets_mesher.gd")
 const CHUNK_CELLS: int = 32
-const MAX_COMMITS_PER_FRAME: int = 16
-const COMMIT_BUDGET_USEC: int = 6000
+const MAX_COMMITS_PER_FRAME: int = 10
+const COMMIT_BUDGET_USEC: int = 3200
 const MAX_FREES_PER_FRAME: int = 16
 
 static func _get_max_concurrent_tasks() -> int:
@@ -26,6 +26,10 @@ var voxel_graph: VoxelGeneratorGraph # 2D heightfield graph from voxel_gen.build
 
 var _generation_id: int = 0
 var _active_chunks: Dictionary = {} # Vector4i(cx, 0, cz, lod) -> MeshInstance3D
+var _chunk_y_anchors: Dictionary = {} # Vector4i -> float (64-bit world Y anchor)
+var _origin_x: float = 0.0
+var _origin_y: float = 0.0
+var _origin_z: float = 0.0
 var _retiring_chunks: Dictionary = {} # Vector4i -> float (grace timer while replacement LOD builds)
 var _wanted: Dictionary = {} # Vector4i -> float (priority dist sq)
 var _wanted_skirts: Dictionary = {} # Vector4i -> int (4-bit LOD-transition edge skirt mask; 0 for LOD 0)
@@ -85,6 +89,7 @@ func clear_all() -> void:
 		if is_instance_valid(inst):
 			inst.queue_free()
 	_active_chunks.clear()
+	_chunk_y_anchors.clear()
 	_retiring_chunks.clear()
 	_wanted.clear()
 	_wanted_skirts.clear()
@@ -150,7 +155,7 @@ func _recompute_wanted(cam_pos: Vector3) -> void:
 	var r1_world: float = clampf(vd * 0.72, 430.0, 820.0) if use_lods else vd
 	var r2_world: float = vd + cw2 * 0.85
 
-	# LOD 0 box snapped to even coordinates so it maps cleanly onto LOD 1 parent range [a0 .. b0-1]
+	# LOD 0 box snapped to even coordinates -> parent LOD 1 range [a0 .. b0-1]
 	var c0x: int = int(floorf(look_pos.x / cw0))
 	var c0z: int = int(floorf(look_pos.z / cw0))
 	var rad0_p: int = maxi(2, int(ceilf(r0_world / cw1)))
@@ -164,7 +169,7 @@ func _recompute_wanted(cam_pos: Vector3) -> void:
 	var min0z: int = a0z * 2
 	var max0z: int = b0z * 2 - 1
 
-	# LOD 1 box snapped to even LOD 1 coordinates so it maps cleanly onto LOD 2 parent range [a1 .. b1-1]
+	# LOD 1 box snapped to even LOD 1 coordinates -> parent LOD 2 range [a1 .. b1-1]
 	var need_lod1: bool = use_lods or vd > r0_world + 16.0
 	var rad1_p: int = maxi(rad0_p + 1, int(ceilf(r1_world / cw2)))
 	var a1x: int = mini(int(floorf(float(a0x + b0x) * 0.25)) - rad1_p, int(floorf(float(a0x) * 0.5)) - 1)
@@ -209,17 +214,17 @@ func _recompute_wanted(cam_pos: Vector3) -> void:
 				var sm1: int = 0
 				if z_in0:
 					if cx == b0x:
-						sm1 |= 1 # -X edge touches LOD0
+						sm1 |= 1
 					elif cx == a0x - 1:
-						sm1 |= 2 # +X edge touches LOD0
+						sm1 |= 2
 				if x_in0:
 					if cz == b0z:
-						sm1 |= 4 # -Z edge touches LOD0
+						sm1 |= 4
 					elif cz == a0z - 1:
-						sm1 |= 8 # +Z edge touches LOD0
+						sm1 |= 8
 				_wanted_skirts[k1] = sm1
 
-	# Collect LOD 2 chunks (strictly outside LOD 1 box [a1 .. b1-1], skirt ONLY inner LOD1 boundary)
+	# Collect LOD 2 chunks (uniform 360° out to render_distance; strictly outside LOD 1 box [a1 .. b1-1])
 	if vd > r1_world - 40.0:
 		var rad2: int = maxi(rad1_p + 1, int(ceilf(r2_world / cw2)))
 		var c2x: int = int(floorf(look_pos.x / cw2))
@@ -309,25 +314,22 @@ func _worker_build_chunk(key: Vector4i, gen_id: int, graph: VoxelGeneratorGraph,
 
 func _is_covered_by_active(key: Vector4i) -> bool:
 	var lod: int = key.w
-	if lod == 1:
+	if lod > 0:
+		var any_child_wanted: bool = false
 		for dz in range(2):
 			for dx in range(2):
-				var ck := Vector4i(key.x * 2 + dx, 0, key.z * 2 + dz, 0)
-				if _wanted.has(ck) and not _active_chunks.has(ck):
-					return false
-		return true
-	elif lod == 2:
-		for dz in range(2):
-			for dx in range(2):
-				var ck := Vector4i(key.x * 2 + dx, 0, key.z * 2 + dz, 1)
-				if _wanted.has(ck) and not _active_chunks.has(ck):
-					return false
-		return true
-	else:
-		var pk := Vector4i(int(floorf(float(key.x) * 0.5)), 0, int(floorf(float(key.z) * 0.5)), 1)
+				var ck := Vector4i(key.x * 2 + dx, 0, key.z * 2 + dz, lod - 1)
+				if _wanted.has(ck):
+					any_child_wanted = true
+					if not _active_chunks.has(ck):
+						return false
+		if any_child_wanted:
+			return true
+	if lod < 4:
+		var pk := Vector4i(int(floorf(float(key.x) * 0.5)), 0, int(floorf(float(key.z) * 0.5)), lod + 1)
 		if _wanted.has(pk) and not _active_chunks.has(pk):
 			return false
-		return true
+	return true
 
 
 func update_streaming(cam_pos: Vector3, dt: float = 0.016, bootstrap_sync: bool = false) -> void:
@@ -418,6 +420,7 @@ func update_streaming(cam_pos: Vector3, dt: float = 0.016, bootstrap_sync: bool 
 				if is_instance_valid(inst):
 					inst.queue_free()
 				_active_chunks.erase(rkey)
+				_chunk_y_anchors.erase(rkey)
 
 	# Dispatch worker thread tasks up to MAX_CONCURRENT_TASKS
 	_prune_finished_tasks()
@@ -466,6 +469,20 @@ func _commit_chunk(key: Vector4i, data: Dictionary) -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if key.w == 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var origin_xz: Vector2i = _chunk_origin_cells(key)
 	var y_anch: float = float(data.get("y_anchor", 0.0))
-	mi.position = Vector3(float(origin_xz.x) * voxel_scale, y_anch, float(origin_xz.y) * voxel_scale)
+	_chunk_y_anchors[key] = y_anch
+	mi.position = Vector3(float(origin_xz.x) * voxel_scale - _origin_x, y_anch - _origin_y, float(origin_xz.y) * voxel_scale - _origin_z)
 	add_child(mi)
 	_active_chunks[key] = mi
+
+
+func set_render_origin(ox: float, oy: float, oz: float) -> void:
+	_origin_x = ox
+	_origin_y = oy
+	_origin_z = oz
+	for key in _active_chunks.keys():
+		var mi: MeshInstance3D = _active_chunks[key]
+		if not is_instance_valid(mi):
+			continue
+		var origin_xz: Vector2i = _chunk_origin_cells(key)
+		var y_anch: float = float(_chunk_y_anchors.get(key, 0.0))
+		mi.position = Vector3(float(origin_xz.x) * voxel_scale - ox, y_anch - oy, float(origin_xz.y) * voxel_scale - oz)

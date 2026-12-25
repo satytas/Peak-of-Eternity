@@ -51,9 +51,13 @@ shadow_enabled = true
 shadow_bias = 0.08
 shadow_normal_bias = 1.15
 shadow_blur = 0.22
+directional_shadow_split_1 = 0.06
+directional_shadow_split_2 = 0.18
+directional_shadow_split_3 = 0.46
 directional_shadow_blend_splits = true
-directional_shadow_max_distance = 160.0
-directional_shadow_pancake_size = 25.0
+directional_shadow_fade_start = 0.82
+directional_shadow_max_distance = 360.0
+directional_shadow_pancake_size = 28.0
 
 [node name="MountainWorld" type="Node3D" parent="."]
 script = ExtResource("3_world")

@@ -31,6 +31,8 @@ uniform float u_above_cloud_fog = 0.0;
 uniform float u_night_mix = 0.0;
 uniform float u_stage2_y = 96.0;
 
+global uniform vec3 g_world_origin;
+
 varying vec3 v_raw_world_pos;
 varying vec3 v_world_norm;
 
@@ -61,8 +63,9 @@ void fragment() {
 	float cam_dist = length(cam_to_frag);
 
 	// Dual-scale rotated procedural alpine turf / loam / granite micro-texture (zero tiling seams!)
-	vec2 uv_near = v_raw_world_pos.xz * 0.16;
-	vec2 uv_far = mat2(vec2(0.798, -0.602), vec2(0.602, 0.798)) * (v_raw_world_pos.xz * 0.046);
+	vec3 true_wp = v_raw_world_pos + g_world_origin;
+	vec2 uv_near = true_wp.xz * 0.16;
+	vec2 uv_far = mat2(vec2(0.798, -0.602), vec2(0.602, 0.798)) * (true_wp.xz * 0.046);
 	vec3 det_a = texture(u_detail_tex, uv_near).rgb;
 	vec3 det_b = texture(u_detail_tex, uv_far).rgb;
 
@@ -82,7 +85,7 @@ void fragment() {
 	float shade_mod = 1.0 + (surface_pat - 0.5) * 0.58 * dist_atten;
 
 	// Subtle cool-to-mossy macro tonal drift so meadows look organic and layered
-	float macro_drift = fog_noise2d(v_raw_world_pos.xz * 0.026 + vec2(3.7, -5.2));
+	float macro_drift = fog_noise2d(true_wp.xz * 0.026 + vec2(3.7, -5.2));
 	vec3 macro_tint = mix(vec3(1.0), mix(vec3(0.90, 0.95, 1.00), vec3(1.08, 1.05, 0.96), macro_drift), tex_on);
 
 	ALBEDO = clamp(COLOR.rgb * shade_mod * macro_tint, vec3(0.0), vec3(1.0));
@@ -109,8 +112,8 @@ void fragment() {
 	float eff_depth = cam_dist * (1.0 + side_boost * 1.05);
 	float base_fog = 1.0 - exp(-u_fog_density * u_fog_density * eff_depth * eff_depth);
 
-	float wisp_a = fog_noise2d(v_raw_world_pos.xz * 0.0085 + vec2(TIME * 0.028, -TIME * 0.014));
-	float wisp_b = fog_noise2d(vec2(v_raw_world_pos.x * 0.018 - TIME * 0.036, v_raw_world_pos.y * 0.022 + v_raw_world_pos.z * 0.011));
+	float wisp_a = fog_noise2d(true_wp.xz * 0.0085 + vec2(TIME * 0.028, -TIME * 0.014));
+	float wisp_b = fog_noise2d(vec2(true_wp.x * 0.018 - TIME * 0.036, true_wp.y * 0.022 + true_wp.z * 0.011));
 	float mist_tex = wisp_a * 0.62 + wisp_b * 0.38;
 
 	// One continuous, monotonic distance fog ramp ending strictly inside streamed chunk radius (0.92 * render_distance)
@@ -123,7 +126,7 @@ void fragment() {
 	float horizon_fog = pow(ramp_raw, 1.35) * smoothstep(0.0, 0.00025, u_fog_density);
 
 	// Above the clouds (Stage IV): softly hide terrain below cloud deck in midnight misty veil
-	float below_cloud_veil = u_above_cloud_fog * smoothstep(u_cloud_top - 4.0, u_cloud_top - 65.0, v_raw_world_pos.y);
+	float below_cloud_veil = u_above_cloud_fog * smoothstep(u_cloud_top - 4.0, u_cloud_top - 65.0, true_wp.y);
 
 	float final_fog = clamp(max(max(base_fog, horizon_fog), below_cloud_veil), 0.0, 1.0);
 

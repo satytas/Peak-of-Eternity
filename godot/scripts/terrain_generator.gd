@@ -702,13 +702,30 @@ static func build_terrain_mesh_arrays(
 	}
 
 
+static func _exact_voxel_base_z(y: float, s1: float, s2: float, s3: float, s4: float, b: AscentSettings.StageBounds) -> float:
+	var d12: float = s1 - s2
+	var d23: float = s2 - s3
+	var d34: float = s3 - s4
+	var dy2: float = y - b.II
+	var dy3: float = y - b.III
+	var dy4: float = y - b.IV
+	var g2: float = 0.5 * (dy2 + sqrt(dy2 * dy2 + 256.0))
+	var g3: float = 0.5 * (dy3 + sqrt(dy3 * dy3 + 400.0))
+	var g4: float = 0.5 * (dy4 + sqrt(dy4 * dy4 + 400.0))
+	return -y * s1 + d12 * g2 + d23 * g3 + d34 * g4
+
+
 static func build_distant_mountain_lod_arrays(
 	center_x: float,
 	steepness: float,
 	cliff_cov: float,
 	pass_w: float,
 	cliff_rel: float,
-	b: AscentSettings.StageBounds
+	b: AscentSettings.StageBounds,
+	s1: float = 12.4,
+	s2: float = 2.35,
+	s3: float = 1.78,
+	s4: float = 1.38
 ) -> Dictionary:
 	var cols: int = 144
 	var rows: int = 96
@@ -751,7 +768,9 @@ static func build_distant_mountain_lod_arrays(
 				var up_t: float = (frac - 0.40) / 0.60
 				wy = lerpf(y_mid_flat, col_y_max, up_t)
 			var sample_y: float = minf(wy, b.IV + 180.0)
-			var wz: float = compute_mountain_z(wx, sample_y, steepness, cliff_cov, pass_w, cliff_rel, b)
+			var base_legacy_z: float = compute_base_mountain_z(sample_y, steepness, b)
+			var base_voxel_z: float = _exact_voxel_base_z(sample_y, s1, s2, s3, s4, b)
+			var wz: float = compute_mountain_z(wx, sample_y, steepness, cliff_cov, pass_w, cliff_rel, b) + (base_voxel_z - base_legacy_z)
 			if wy > b.IV + 180.0:
 				var above_dy: float = wy - (b.IV + 180.0)
 				# Steeper upper alpine massif so the peak towers dramatically above the cloud deck instead of flattening backward
@@ -838,9 +857,13 @@ static func build_distant_mountain_lod_mesh(
 	cliff_cov: float,
 	pass_w: float,
 	cliff_rel: float,
-	b: AscentSettings.StageBounds
+	b: AscentSettings.StageBounds,
+	s1: float = 12.4,
+	s2: float = 2.35,
+	s3: float = 1.78,
+	s4: float = 1.38
 ) -> ArrayMesh:
-	var raw: Dictionary = build_distant_mountain_lod_arrays(center_x, steepness, cliff_cov, pass_w, cliff_rel, b)
+	var raw: Dictionary = build_distant_mountain_lod_arrays(center_x, steepness, cliff_cov, pass_w, cliff_rel, b, s1, s2, s3, s4)
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = raw["verts"]

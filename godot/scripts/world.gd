@@ -4,15 +4,16 @@ extends Node3D
 
 const CHUNK_W: float = 80.0
 const CHUNK_D: float = 80.0
-const TREE_LOD_DIST: float = 320.0
-const GRASS_VIS_DIST: float = 220.0
-const SMALL_STONE_VIS_DIST: float = 220.0
+const TREE_LOD_DIST: float = 360.0
+const GRASS_VIS_DIST: float = 290.0
+const SMALL_STONE_VIS_DIST: float = 240.0
 
-var _max_in_flight: int = 8
+var _max_in_flight: int = 12
 
 
 class ChunkData:
 	var group: Node3D
+	var far_only: bool = false
 	var obstacles: Array[AscentWorldFeatures.ObstacleData] = []
 	var shelters: Array[AscentWorldFeatures.ShelterData] = []
 	var anchors: Array[AscentWorldFeatures.AnchorPointData] = []
@@ -44,8 +45,20 @@ var fissure_mat: ShaderMaterial
 var distant_lod_mat: ShaderMaterial
 var alpine_rock_mat: ShaderMaterial
 var ice_spike_mat: ShaderMaterial
+const ORIGIN_SNAP: float = 512.0
+
+var origin_x: float = 0.0
+var origin_y: float = 0.0
+var origin_z: float = 0.0
+
 var _distant_lod_inst: MeshInstance3D
 var _distant_lod_center_x: float = 0.0
+var _distant_lod_center_y: float = 0.0
+var _dlod_mutex := Mutex.new()
+var _dlod_in_flight: bool = false
+var _dlod_pending: Dictionary = {}
+var _dlod_task_id: int = -1
+var _dlod_gen_id: int = 0
 
 var boulder_meshes: Array[ArrayMesh] = []
 var alpine_rock_meshes: Array[Mesh] = []
@@ -102,6 +115,9 @@ func _exit_tree() -> void:
 	for tid in _active_task_ids:
 		WorkerThreadPool.wait_for_task_completion(tid)
 	_active_task_ids.clear()
+	if _dlod_task_id >= 0:
+		WorkerThreadPool.wait_for_task_completion(_dlod_task_id)
+		_dlod_task_id = -1
 	for fn in _free_queue:
 		if is_instance_valid(fn):
 			fn.queue_free()
@@ -124,6 +140,8 @@ func _init_resources() -> void:
 	var terrain_texs: Dictionary = AscentPropMeshes.build_terrain_detail_textures()
 	terrain_mat.set_shader_parameter("u_detail_tex", terrain_texs["detail"])
 	terrain_mat.set_shader_parameter("u_normal_tex", terrain_texs["normal"])
+	if settings != null:
+		terrain_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 
 	boulder_mat = _make_prop_mat(Color.html("#74716b"), 0.92, 0.0)
 	trunk_mat = _make_prop_mat(Color.html("#6c5340"), 0.96, 0.0)
@@ -292,30 +310,132 @@ func setup(initial_settings: AscentSettings) -> void:
 	_rebuild_distant_mountain_lod(0.0)
 
 
-func _rebuild_distant_mountain_lod(center_x: float) -> void:
-	_distant_lod_center_x = center_x
-	if is_instance_valid(_distant_lod_inst):
-		_distant_lod_inst.queue_free()
-		_distant_lod_inst = null
+func _rebuild_distant_mountain_lod(center_x: float, async_build: bool = true) -> void:
 	if distant_lod_mat == null:
 		return
-	var lod_mesh: ArrayMesh = AscentTerrainGen.build_distant_mountain_lod_mesh(
-		center_x,
-		settings.overall_steepness,
-		settings.cliff_coverage,
-		settings.pass_width,
-		settings.cliff_relief,
-		bounds
-	)
+	var vs1: float = voxel_gen._s1 if voxel_gen != null else 12.4
+	var vs2: float = voxel_gen._s2 if voxel_gen != null else 2.35
+	var vs3: float = voxel_gen._s3 if voxel_gen != null else 1.78
+	var vs4: float = voxel_gen._s4 if voxel_gen != null else 1.38
+	if not async_build:
+		_distant_lod_center_x = center_x
+		var lod_mesh: ArrayMesh = AscentTerrainGen.build_distant_mountain_lod_mesh(
+			center_x,
+			settings.overall_steepness,
+			settings.cliff_coverage,
+			settings.pass_width,
+			settings.cliff_relief,
+			bounds,
+			vs1, vs2, vs3, vs4
+		)
+		_apply_distant_lod_mesh(lod_mesh, center_x)
+		return
 
+	_dlod_mutex.lock()
+	if _dlod_in_flight:
+		_dlod_mutex.unlock()
+		return
+	_dlod_in_flight = true
+	_dlod_gen_id += 1
+	var my_gen: int = _dlod_gen_id
+	_dlod_mutex.unlock()
+
+	if _dlod_task_id >= 0 and WorkerThreadPool.is_task_completed(_dlod_task_id):
+		WorkerThreadPool.wait_for_task_completion(_dlod_task_id)
+		_dlod_task_id = -1
+
+	var s_steep: float = settings.overall_steepness
+	var s_ccov: float = settings.cliff_coverage
+	var s_pw: float = settings.pass_width
+	var s_crel: float = settings.cliff_relief
+	var b_copy := AscentSettings.StageBounds.new(bounds.II, bounds.III, bounds.IV)
+	_dlod_task_id = WorkerThreadPool.add_task(func() -> void:
+		var raw: Dictionary = AscentTerrainGen.build_distant_mountain_lod_arrays(
+			center_x, s_steep, s_ccov, s_pw, s_crel, b_copy, vs1, vs2, vs3, vs4
+		)
+		_dlod_mutex.lock()
+		if not _shutting_down and my_gen == _dlod_gen_id:
+			_dlod_pending = {"raw": raw, "center_x": center_x}
+		_dlod_in_flight = false
+		_dlod_mutex.unlock()
+	, false, "DistantMountainLOD")
+
+
+func to_render(wx: float, wy: float, wz: float) -> Vector3:
+	return Vector3(wx - origin_x, wy - origin_y, wz - origin_z)
+
+
+func get_origin_vec() -> Vector3:
+	return Vector3(origin_x, origin_y, origin_z)
+
+
+func update_render_origin(wx: float, wy: float, wz: float) -> Vector3:
+	var first_far: bool = (origin_x == 0.0 and origin_y == 0.0 and origin_z == 0.0) and (absf(wx) > 256.0 or absf(wy) > 256.0 or absf(wz) > 256.0)
+	if not first_far and absf(wx - origin_x) <= ORIGIN_SNAP and absf(wy - origin_y) <= ORIGIN_SNAP and absf(wz - origin_z) <= ORIGIN_SNAP:
+		return Vector3.ZERO
+	var new_ox: float = roundf(wx / ORIGIN_SNAP) * ORIGIN_SNAP
+	var new_oy: float = roundf(wy / ORIGIN_SNAP) * ORIGIN_SNAP
+	var new_oz: float = roundf(wz / ORIGIN_SNAP) * ORIGIN_SNAP
+	var delta := Vector3(new_ox - origin_x, new_oy - origin_y, new_oz - origin_z)
+	if delta == Vector3.ZERO:
+		return Vector3.ZERO
+	origin_x = new_ox
+	origin_y = new_oy
+	origin_z = new_oz
+	var neg_orig := Vector3(-origin_x, -origin_y, -origin_z)
+	RenderingServer.global_shader_parameter_set("g_world_origin", Vector3(origin_x, origin_y, origin_z))
+	if is_instance_valid(_surface_terrain):
+		_surface_terrain.set_render_origin(origin_x, origin_y, origin_z)
+	for data in active_chunks.values():
+		if data != null and is_instance_valid(data.group):
+			data.group.position = neg_orig
+	if is_instance_valid(_distant_lod_inst):
+		_distant_lod_inst.position = neg_orig
+	if is_instance_valid(_chunk_debug_inst):
+		_chunk_debug_inst.position = neg_orig
+	return delta
+
+
+func _apply_distant_lod_mesh(lod_mesh: ArrayMesh, center_x: float) -> void:
+	_distant_lod_center_x = center_x
+	var show_sil: bool = settings == null or settings.show_distant_silhouette
+	if is_instance_valid(_distant_lod_inst):
+		_distant_lod_inst.mesh = lod_mesh
+		_distant_lod_inst.material_override = distant_lod_mat
+		_distant_lod_inst.position = Vector3(-origin_x, -origin_y, -origin_z)
+		_distant_lod_inst.visible = show_sil
+		distant_lod_mat.set_shader_parameter("u_lod_center", Vector3(center_x, 0.0, 0.0))
+		return
 	_distant_lod_inst = MeshInstance3D.new()
 	_distant_lod_inst.name = "DistantMountainLOD"
 	_distant_lod_inst.mesh = lod_mesh
 	_distant_lod_inst.material_override = distant_lod_mat
+	_distant_lod_inst.position = Vector3(-origin_x, -origin_y, -origin_z)
+	_distant_lod_inst.visible = show_sil
 	_distant_lod_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_distant_lod_inst.extra_cull_margin = 5500.0
 	distant_lod_mat.set_shader_parameter("u_lod_center", Vector3(center_x, 0.0, 0.0))
 	add_child(_distant_lod_inst)
+
+
+func _poll_pending_distant_lod() -> void:
+	if _dlod_task_id >= 0 and WorkerThreadPool.is_task_completed(_dlod_task_id):
+		WorkerThreadPool.wait_for_task_completion(_dlod_task_id)
+		_dlod_task_id = -1
+	_dlod_mutex.lock()
+	var pend: Dictionary = _dlod_pending
+	if not pend.is_empty():
+		_dlod_pending = {}
+	_dlod_mutex.unlock()
+	if not pend.is_empty():
+		var raw: Dictionary = pend["raw"] as Dictionary
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = raw["verts"]
+		arrays[Mesh.ARRAY_NORMAL] = raw["normals"]
+		var lod_mesh := ArrayMesh.new()
+		lod_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		_apply_distant_lod_mesh(lod_mesh, float(pend["center_x"]))
 
 
 func _sync_terrain_shader_uniforms() -> void:
@@ -324,6 +444,8 @@ func _sync_terrain_shader_uniforms() -> void:
 	RenderingServer.global_shader_parameter_set("g_stage2_y", bounds.II)
 	RenderingServer.global_shader_parameter_set("g_stage3_y", bounds.III)
 	RenderingServer.global_shader_parameter_set("g_stage4_y", bounds.IV)
+	if terrain_mat != null and settings != null:
+		terrain_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 
 
 const VOXEL_SCALE: float = 2.25
@@ -390,6 +512,7 @@ func _ensure_chunk_debug_overlay() -> void:
 	_chunk_debug_inst.material_override = _chunk_debug_mat
 	_chunk_debug_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_chunk_debug_inst.extra_cull_margin = 500.0
+	_chunk_debug_inst.position = Vector3(-origin_x, -origin_y, -origin_z)
 	_chunk_debug_inst.visible = chunk_debug_visible
 	add_child(_chunk_debug_inst)
 
@@ -460,6 +583,8 @@ func update_settings(next: AscentSettings, rebuild: bool, px: float, py: float, 
 	settings = next.clone()
 	bounds = settings.get_stage_bounds()
 	_sync_terrain_shader_uniforms()
+	if is_instance_valid(_distant_lod_inst):
+		_distant_lod_inst.visible = settings.show_distant_silhouette
 	var view_dist: float = clampf(settings.render_distance, 300.0, 1800.0)
 	if (lod_mode_changed or view_dist_changed) and not rebuild and is_instance_valid(_surface_terrain):
 		_apply_voxel_lod_profile(view_dist)
@@ -527,19 +652,285 @@ func get_ice_factor_at(x: float, y: float) -> float:
 	return AscentMath.smoothstep_val(thresh - 0.05, thresh + 0.06, ice_n) * AscentMath.smoothstep_val(bounds.III + 4.0, bounds.III + 38.0, y)
 
 
-func get_surface_material_at(x: float, y: float) -> String:
-	if y >= bounds.III + 4.0 and get_ice_factor_at(x, y) > 0.42:
-		return "ice"
-	if y >= bounds.IV + 50.0:
-		# Stage IV Above the Clouds: predominantly exposed wind-scoured dark basalt with sparse frost shelves
-		var bz4: float = voxel_gen.compute_base_z(y)
-		var frost_n: float = voxel_gen.noise_detail.get_noise_3d(x * 0.45, y * 0.45, bz4 * 0.45)
-		return "snow" if frost_n > 0.22 else "rock"
-	if y >= bounds.III - 18.0:
-		return "snow"
-	if y < bounds.II + 14.0:
-		return "grass" if y < bounds.II - 10.0 else "dirt"
+func _stage1_treeline_limit_at(x: float, z: float) -> float:
+	var wx: float = x + sin(z * 0.0024 + 1.1) * 210.0 + cos(x * 0.0017 - 0.8) * 140.0
+	var wz: float = z + cos(x * 0.0022 - 0.7) * 210.0 + sin(z * 0.0019 + 1.4) * 120.0
+	var w1: float = sin(wx * 0.0036 + wz * 0.0021 + 0.6) * 0.5 + 0.5
+	var w2: float = cos(wx * 0.0064 - wz * 0.0052 + 2.0) * 0.5 + 0.5
+	var w3: float = sin(wx * 0.0135 + wz * 0.0110 - 1.3) * 0.5 + 0.5
+	var blend: float = w1 * 0.52 + w2 * 0.32 + w3 * 0.16
+	return bounds.II + (AscentMath.smoothstep_val(0.14, 0.86, blend) - 0.35) * 96.0
+
+
+func _stage_border_warp_at(x: float, z: float, phase: float, amp: float) -> float:
+	var wx: float = x + sin(z * 0.0016 + phase) * 340.0 + cos(x * 0.0013 - phase * 0.7) * 220.0
+	var wz: float = z + cos(x * 0.0015 - phase * 0.5) * 340.0 + sin(z * 0.0014 + phase * 1.1) * 190.0
+	var w1: float = sin(wx * 0.0024 + wz * 0.0015 + phase)
+	var w2: float = cos(wx * 0.0048 - wz * 0.0036 + phase * 1.7)
+	var w3: float = sin(wx * 0.0095 + wz * 0.0072 - phase * 0.9)
+	return (w1 * 0.54 + w2 * 0.30 + w3 * 0.16) * amp
+
+
+func _stage1_trail_weight_at(x: float, y: float, z: float) -> float:
+	var elev_mask: float = (1.0 - AscentMath.smoothstep_val(bounds.II - 10.0, bounds.II + 14.0, y)) * AscentMath.smoothstep_val(-32.0, -8.0, y)
+	if elev_mask <= 0.001:
+		return 0.0
+	var main_cx: float = -4.0 + sin(z * 0.0042 + 0.35) * 44.0 + sin(z * 0.0108 - 1.15) * 19.0 + cos(z * 0.0021 + 0.80) * 28.0
+	var main_w: float = 4.6 + sin(z * 0.017 + 0.6) * 0.85
+	var d_main: float = absf(x - main_cx) / main_w
+	var west_cx: float = -165.0 + sin(z * 0.0051 - 0.90) * 52.0 + cos(z * 0.0124 + 1.40) * 18.0
+	var d_west: float = absf(x - west_cx) / 3.8
+	var east_cx: float = 195.0 + cos(z * 0.0046 + 1.25) * 48.0 + sin(z * 0.0115 - 0.70) * 17.0
+	var d_east: float = absf(x - east_cx) / 3.8
+	var d_min: float = minf(d_main, minf(d_west, d_east))
+	if d_min > 1.35:
+		return 0.0
+	return (1.0 - AscentMath.smoothstep_val(0.68, 1.20, d_min)) * elev_mask
+
+
+static func _shader_fract(v: float) -> float:
+	return v - floor(v)
+
+
+static func _shader_hash21(px: float, py: float) -> float:
+	var x: float = _shader_fract(px * 127.1)
+	var y: float = _shader_fract(py * 311.7)
+	var d: float = x * (x + 41.7) + y * (y + 41.7)
+	x += d
+	y += d
+	return _shader_fract(x * y)
+
+
+static func _shader_noise2d(px: float, py: float) -> float:
+	var ix: float = floor(px)
+	var iy: float = floor(py)
+	var fx: float = px - ix
+	var fy: float = py - iy
+	var ux: float = fx * fx * (3.0 - 2.0 * fx)
+	var uy: float = fy * fy * (3.0 - 2.0 * fy)
+	var a: float = lerpf(_shader_hash21(ix, iy), _shader_hash21(ix + 1.0, iy), ux)
+	var b: float = lerpf(_shader_hash21(ix, iy + 1.0), _shader_hash21(ix + 1.0, iy + 1.0), ux)
+	return lerpf(a, b, uy)
+
+
+static func _shader_s1_fbm(px: float, py: float) -> float:
+	var v: float = _shader_noise2d(px, py) * 0.54
+	var x1: float = px * 1.62 - py * 1.22 + 17.3
+	var y1: float = px * 1.22 + py * 1.62 - 11.9
+	v += _shader_noise2d(x1, y1) * 0.27
+	var x2: float = x1 * 1.62 - y1 * 1.22 - 9.7
+	var y2: float = x1 * 1.22 + y1 * 1.62 + 23.1
+	v += _shader_noise2d(x2, y2) * 0.135
+	return v / 0.945
+
+
+static func _shader_hash31(px: float, py: float, pz: float) -> float:
+	var x: float = _shader_fract(px * 0.1031)
+	var y: float = _shader_fract(py * 0.1031)
+	var z: float = _shader_fract(pz * 0.1031)
+	var d: float = x * (y + 33.33) + y * (z + 33.33) + z * (x + 33.33)
+	x += d
+	y += d
+	z += d
+	return _shader_fract((x + y) * z)
+
+
+static func _shader_vnoise3(px: float, py: float, pz: float) -> float:
+	var ix: float = floor(px)
+	var iy: float = floor(py)
+	var iz: float = floor(pz)
+	var fx: float = px - ix
+	var fy: float = py - iy
+	var fz: float = pz - iz
+	fx = fx * fx * (3.0 - 2.0 * fx)
+	fy = fy * fy * (3.0 - 2.0 * fy)
+	fz = fz * fz * (3.0 - 2.0 * fz)
+	var nx00: float = lerpf(_shader_hash31(ix, iy, iz), _shader_hash31(ix + 1.0, iy, iz), fx)
+	var nx10: float = lerpf(_shader_hash31(ix, iy + 1.0, iz), _shader_hash31(ix + 1.0, iy + 1.0, iz), fx)
+	var nx01: float = lerpf(_shader_hash31(ix, iy, iz + 1.0), _shader_hash31(ix + 1.0, iy, iz + 1.0), fx)
+	var nx11: float = lerpf(_shader_hash31(ix, iy + 1.0, iz + 1.0), _shader_hash31(ix + 1.0, iy + 1.0, iz + 1.0), fx)
+	return lerpf(lerpf(nx00, nx10, fy), lerpf(nx01, nx11, fy), fz)
+
+
+func get_surface_material_at(x: float, y: float, z: float = NAN, normal: Vector3 = Vector3.UP) -> String:
+	var wz: float = z
+	if is_nan(wz) and voxel_gen != null:
+		wz = voxel_gen.compute_base_z(y)
+	elif is_nan(wz):
+		wz = 0.0
+	var n_norm: Vector3 = normal.normalized() if normal.length_squared() > 0.001 else Vector3.UP
+	var ny: float = clampf(n_norm.y, -1.0, 1.0)
+
+	# 1. Exact mirror of voxel_terrain.gdshader per-stage snow coverage (u_stage_snow) & slope cutoff!
+	var snow_v: Vector4 = settings.get_stage_snow_vec4() if settings != null else Vector4(0.0, 0.0, 0.55, 0.60)
+	var s1_snow_band: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 30.0, bounds.II + 60.0, y)
+	var stage_warp_3: float = _stage_border_warp_at(x, wz, 1.35, 210.0)
+	var stage_warp_4: float = _stage_border_warp_at(x, wz, 3.85, 240.0)
+	var s3_w: float = AscentMath.smoothstep_val(bounds.III - 130.0, bounds.III + 155.0, y + stage_warp_3)
+	var s4_w: float = AscentMath.smoothstep_val(bounds.IV - 75.0, bounds.IV + 90.0, y + stage_warp_4)
+	var s2_snow_band: float = (1.0 - s1_snow_band) * (1.0 - s3_w)
+	var s3_snow_band: float = s3_w * (1.0 - s4_w)
+	var s4_snow_band: float = s4_w
+	var stage_snow_amt: float = clampf(
+		s1_snow_band * snow_v.x + s2_snow_band * snow_v.y + s3_snow_band * snow_v.z + s4_snow_band * snow_v.w,
+		0.0, 1.0
+	)
+
+	if stage_snow_amt > 0.004:
+		var wind_aspect: float = n_norm.x * (-0.722) + n_norm.z * 0.692
+		var strata_n: float = _shader_vnoise3(x * 0.0065, y * 0.036, wz * 0.0065)
+		var cliff_fbm: float = _shader_s1_fbm(x * 0.072 + wz * 0.042, y * 0.115)
+		var cliff_micro: float = (strata_n - 0.5) * 0.022 + (cliff_fbm - 0.5) * 0.032
+		var snow_ny: float = ny + wind_aspect * 0.058 + cliff_micro
+		var ny_lo_base: float = lerpf(0.975, 0.38, pow(stage_snow_amt, 0.85))
+		var s3_prog: float = clampf((y - bounds.III) / maxf(1.0, bounds.IV - bounds.III), 0.0, 1.0)
+		var s3_ramp_shift: float = s3_snow_band * (1.0 - AscentMath.smoothstep_val(0.75, 0.98, snow_v.z)) * lerpf(0.065, -0.045, s3_prog)
+		var ny_lo: float = clampf(ny_lo_base + s3_ramp_shift, 0.25, 0.985)
+		var ny_hi: float = minf(1.0, ny_lo + 0.065)
+		var snow_hold: float = AscentMath.smoothstep_val(ny_lo, ny_hi, snow_ny)
+		var snow_density: float = AscentMath.smoothstep_val(0.0, 0.12, stage_snow_amt)
+		var s3_entry_fade: float = 1.0
+		if snow_v.y < 0.02 and snow_v.z > 0.02:
+			var entry_s3: float = AscentMath.smoothstep_val(bounds.III + 20.0, bounds.III + 280.0, y + stage_warp_3)
+			s3_entry_fade = lerpf(1.0, entry_s3, s3_snow_band * (1.0 - AscentMath.smoothstep_val(0.78, 0.98, snow_v.z)))
+		var snow_mix: float = clampf(snow_hold * snow_density * s3_entry_fade, 0.0, 1.0)
+		if snow_mix > 0.42:
+			if y >= bounds.III + 4.0 and ny >= 0.54 and ny <= 0.78 and get_ice_factor_at(x, y) > 0.48:
+				return "ice"
+			return "snow"
+
+	# 2. Exact mirror of Stage I meadow, pine-duff clearings, winding dirt trails & brown earth transition belt
+	if y < bounds.II + 280.0:
+		var tl_limit: float = _stage1_treeline_limit_at(x, wz)
+		var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
+		var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
+		var edge_jit: float = (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+		var eff_y: float = y - (ny - 0.80) * 34.0
+		var above_tl: float = eff_y - tl_limit + edge_jit
+		var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
+		var walk_slope: float = AscentMath.smoothstep_val(0.42, 0.70, ny)
+		var earth_slope: float = AscentMath.smoothstep_val(0.28, 0.62, ny)
+
+		var trail_w: float = _stage1_trail_weight_at(x, y, wz) * earth_slope
+		if trail_w > 0.36:
+			return "dirt"
+
+		var grass_zone: float = maxf(1.0 - AscentMath.smoothstep_val(-10.0, 24.0, above_tl + (fbm_edge - 0.5) * 9.0), core_s1)
+		var grass_w: float = grass_zone * walk_slope
+		if grass_w > 0.35:
+			var subalpine_t: float = AscentMath.smoothstep_val(-24.0, 14.0, above_tl) * (1.0 - core_s1)
+			var clearing_n: float = _shader_s1_fbm(x * 0.017 - 11.4, wz * 0.017 + 8.9)
+			var clearing_w: float = AscentMath.smoothstep_val(0.62, 0.82, clearing_n) * core_s1
+			var green_dom: float = grass_w * (1.0 - clearing_w * 0.80) * (1.0 - subalpine_t * 0.55) * (1.0 - trail_w * 0.95)
+			if green_dom > 0.44:
+				return "grass"
+
+		var earth_zone: float = maxf(1.0 - AscentMath.smoothstep_val(8.0, 86.0, above_tl + (fbm_edge - 0.5) * 18.0), core_s1)
+		var earth_w: float = earth_zone * earth_slope
+		if earth_w > 0.45:
+			return "dirt"
+
+	# 3. Exposed mountain stone / granite / basalt cliff
 	return "rock"
+
+
+func get_terrain_albedo_at(x: float, y: float, z: float, normal: Vector3, mat_name: String) -> Color:
+	# Mirrors voxel_terrain.gdshader exact RGB palette at (x, y, z, normal) so particles match the exact ground shader!
+	var wz: float = z
+	if is_nan(wz) and voxel_gen != null:
+		wz = voxel_gen.compute_base_z(y)
+	elif is_nan(wz):
+		wz = 0.0
+	var ny: float = clampf(normal.y, 0.0, 1.0)
+	var sw3: float = _stage_border_warp_at(x, wz, 1.35, 210.0)
+	var sw4: float = _stage_border_warp_at(x, wz, 3.85, 240.0)
+	var s3_w: float = AscentMath.smoothstep_val(bounds.III - 130.0, bounds.III + 155.0, y + sw3)
+	var s4_w: float = AscentMath.smoothstep_val(bounds.IV - 75.0, bounds.IV + 90.0, y + sw4)
+	var patch_n: float = _shader_vnoise3(x * 0.011, y * 0.011, wz * 0.011)
+	var strata_n: float = _shader_vnoise3(x * 0.0065, y * 0.036, wz * 0.0065)
+
+	match mat_name:
+		"snow":
+			var drift_n: float = _shader_s1_fbm(x * 0.014 + y * 0.008, wz * 0.014 - y * 0.006)
+			var sastrugi_n: float = _shader_s1_fbm(x * 0.056 + y * 0.015, wz * 0.056)
+			var drift_t: float = AscentMath.smoothstep_val(0.20, 0.82, drift_n * 0.72 + sastrugi_n * 0.28)
+			var s3_s: Color = Color(0.66, 0.75, 0.86).lerp(Color(0.84, 0.89, 0.94), drift_t)
+			var s4_s: Color = Color(0.64, 0.74, 0.87).lerp(Color(0.83, 0.88, 0.95), drift_t)
+			return s3_s.lerp(s4_s, s4_w)
+		"ice":
+			var i3 := Color(0.58, 0.77, 0.90)
+			var i4 := Color(0.48, 0.68, 0.86)
+			return i3.lerp(i4, s4_w)
+		"grass":
+			# Exact 5-biome Stage I alpine meadow palette (spruce / sage / moss / frosted sedge / heather)
+			var spot_gold: float = AscentMath.smoothstep_val(0.42, 0.80, _shader_noise2d(x * 0.014 + 4.2, wz * 0.014 - 7.1))
+			var spot_lime: float = AscentMath.smoothstep_val(0.32, 0.74, _shader_noise2d(x * 0.018 - 9.5, wz * 0.018 + 3.8))
+			var spot_russet: float = AscentMath.smoothstep_val(0.56, 0.86, _shader_noise2d(x * 0.022 + 11.3, wz * 0.022 + 12.6))
+			var spot_sage: float = AscentMath.smoothstep_val(0.30, 0.74, _shader_noise2d(x * 0.015 - 2.1, wz * 0.015 - 13.4))
+			var deep_spruce := Color(0.046, 0.116, 0.062)
+			var alpine_sage := Color(0.080, 0.152, 0.112)
+			var mountain_moss := Color(0.094, 0.168, 0.068)
+			var frosted_sedge := Color(0.178, 0.204, 0.126)
+			var alpine_heather := Color(0.164, 0.116, 0.090)
+			var meadow_col: Color = deep_spruce.lerp(alpine_sage, spot_sage * 0.70)
+			meadow_col = meadow_col.lerp(mountain_moss, spot_lime * 0.66)
+			meadow_col = meadow_col.lerp(frosted_sedge, spot_gold * 0.68)
+			meadow_col = meadow_col.lerp(alpine_heather, spot_russet * 0.52)
+			var tl_limit: float = _stage1_treeline_limit_at(x, wz)
+			var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
+			var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
+			var above_tl: float = (y - (ny - 0.80) * 34.0) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+			var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
+			var subalpine_t: float = AscentMath.smoothstep_val(-24.0, 14.0, above_tl) * (1.0 - core_s1)
+			var subalpine_turf: Color = Color(frosted_sedge.r * 0.88, frosted_sedge.g * 0.88, frosted_sedge.b * 0.88).lerp(alpine_heather, 0.36 + 0.44 * fbm_detail)
+			return meadow_col.lerp(subalpine_turf, subalpine_t * 0.72)
+		"dirt":
+			var tr_w: float = _stage1_trail_weight_at(x, y, wz)
+			var tl_limit: float = _stage1_treeline_limit_at(x, wz)
+			var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
+			var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
+			var above_tl: float = (y - (ny - 0.80) * 34.0) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+			var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
+			var loam_var: float = _shader_s1_fbm(x * 0.026 - 5.2, wz * 0.026 + 8.4)
+			var humic := Color(0.145 + 0.024 * patch_n, 0.108 + 0.019 * patch_n, 0.076 + 0.014 * patch_n)
+			var warm_loam := Color(0.215, 0.166, 0.120)
+			var dry_tawny := Color(0.194 + 0.022 * patch_n, 0.162 + 0.018 * patch_n, 0.130 + 0.015 * patch_n)
+			var scree := Color(0.182 + 0.022 * fbm_detail, 0.172 + 0.020 * fbm_detail, 0.160 + 0.016 * fbm_detail)
+			var earth_col: Color = humic.lerp(warm_loam, AscentMath.smoothstep_val(0.26, 0.76, loam_var))
+			earth_col = earth_col.lerp(dry_tawny, AscentMath.smoothstep_val(2.0, 44.0, above_tl) * (1.0 - core_s1 * 0.90) * 0.62)
+			earth_col = earth_col.lerp(scree, AscentMath.smoothstep_val(28.0, 82.0, above_tl) * (1.0 - core_s1 * 0.92) * 0.78)
+			var trail_col := Color(0.242, 0.194, 0.144)
+			return earth_col.lerp(trail_col, clampf(tr_w * 0.92, 0.0, 1.0))
+		"water":
+			return Color(0.72, 0.86, 0.94)
+		_:
+			# Exact Stage II / III / IV rock + Stage I foothill warm patina + Stage II olive lichen
+			var s2_steep := Color(0.088 + 0.042 * strata_n, 0.094 + 0.040 * strata_n, 0.110 + 0.038 * strata_n)
+			var s2_scree := Color(0.232 + 0.038 * patch_n, 0.220 + 0.034 * patch_n, 0.202 + 0.028 * patch_n)
+			if s3_w < 0.99:
+				var lichen_n: float = AscentMath.smoothstep_val(0.52, 0.74, _shader_vnoise3(x * 0.018 + 8.4, y * 0.018 - 3.1, wz * 0.018 + 4.9))
+				s2_scree = s2_scree.lerp(Color(0.162, 0.188, 0.130), lichen_n * 0.36 * (1.0 - s3_w))
+			var s3_steep := Color(0.082 + 0.034 * strata_n, 0.098 + 0.040 * strata_n, 0.128 + 0.050 * strata_n)
+			var s3_scree := Color(0.195 + 0.032 * patch_n, 0.214 + 0.038 * patch_n, 0.242 + 0.046 * patch_n)
+			var rock_fract: float = _shader_vnoise3(x * 0.020 + 2.1, y * 0.024 - 4.3, wz * 0.020 + 1.7)
+			var basalt_band: float = AscentMath.smoothstep_val(0.22, 0.84, strata_n * 0.62 + rock_fract * 0.38)
+			var s4_steep := Color(0.058 + 0.036 * basalt_band, 0.070 + 0.044 * basalt_band, 0.098 + 0.062 * basalt_band)
+			var s4_scree := Color(0.142 + 0.042 * patch_n, 0.160 + 0.048 * patch_n, 0.200 + 0.064 * patch_n)
+			var steep_r: Color = s2_steep.lerp(s3_steep, s3_w).lerp(s4_steep, s4_w)
+			var scree_r: Color = s2_scree.lerp(s3_scree, s3_w).lerp(s4_scree, s4_w)
+			var flat_f: float = AscentMath.smoothstep_val(0.52, 0.78, ny)
+			var rock_flat_f: float = lerpf(AscentMath.smoothstep_val(0.56, 0.84, ny), flat_f, s3_w)
+			var r_col: Color = steep_r.lerp(scree_r, rock_flat_f)
+			if y < bounds.II + 280.0:
+				var tl_limit: float = _stage1_treeline_limit_at(x, wz)
+				var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
+				var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
+				var above_tl: float = (y - (ny - 0.80) * 34.0) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+				var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
+				var foothill_warm: float = (1.0 - AscentMath.smoothstep_val(24.0, 165.0, above_tl + (fbm_edge - 0.5) * 28.0)) * AscentMath.smoothstep_val(0.36, 0.78, ny) * (1.0 - core_s1)
+				var patina: Color = Color(0.188, 0.168, 0.144).lerp(Color(0.168, 0.162, 0.136), fbm_detail)
+				r_col = r_col.lerp(patina, foothill_warm * 0.58)
+			return r_col
 
 
 func get_water_depth_at(_px: float, _py: float, _pz: float) -> float:
@@ -560,6 +951,7 @@ static func _set_vis_range(inst: GeometryInstance3D, begin_d: float, end_d: floa
 
 func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 	var group := Node3D.new()
+	var is_far_only: bool = bool(payload.get("far_only", false))
 
 	var tree_counts: Array = payload["tree_counts"]
 	var tree_bufs: Array = payload["tree_bufs"]
@@ -568,17 +960,24 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 		if t_cnt <= 0:
 			continue
 		var t_buf: PackedFloat32Array = tree_bufs[v_idx]
-		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(trunk_meshes[v_idx], trunk_mat, t_cnt, t_buf))
-		var near_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_meshes[v_idx], pine_mat, t_cnt, t_buf)
-		_set_vis_range(near_f, 0.0, TREE_LOD_DIST)
-		group.add_child(near_f)
-		var far_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_lod_meshes[v_idx], pine_mat, t_cnt, t_buf, false)
-		_set_vis_range(far_f, TREE_LOD_DIST, 0.0)
-		group.add_child(far_f)
+		if is_far_only:
+			# Ultra-lightweight distant forest MultiMeshes (420m..960m): LOD canopy + non-shadow trunk only!
+			group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(trunk_meshes[v_idx], trunk_mat, t_cnt, t_buf, false))
+			group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_lod_meshes[v_idx], pine_mat, t_cnt, t_buf, false))
+		else:
+			group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(trunk_meshes[v_idx], trunk_mat, t_cnt, t_buf))
+			var near_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_meshes[v_idx], pine_mat, t_cnt, t_buf)
+			_set_vis_range(near_f, 0.0, TREE_LOD_DIST)
+			group.add_child(near_f)
+			var far_f: MultiMeshInstance3D = AscentWorldFeatures.make_prop_multimesh_from_buffer(pine_foliage_lod_meshes[v_idx], pine_mat, t_cnt, t_buf, false)
+			_set_vis_range(far_f, TREE_LOD_DIST, 0.0)
+			group.add_child(far_f)
 
 	var snag_cnt: int = int(payload["snag_count"])
 	if snag_cnt > 0:
-		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(snag_mesh, snag_mat, snag_cnt, payload["snag_buf"]))
+		group.add_child(AscentWorldFeatures.make_prop_multimesh_from_buffer(snag_mesh, snag_mat, snag_cnt, payload["snag_buf"], not is_far_only))
+	if is_far_only:
+		return group
 
 	var grass_cnt: int = int(payload["grass_count"])
 	if grass_cnt > 0:
@@ -653,19 +1052,27 @@ func _build_prop_chunk_node(payload: Dictionary) -> Node3D:
 
 func _commit_prop_payload(payload: Dictionary) -> void:
 	var key: Vector2i = payload["key"]
+	var is_far_only: bool = bool(payload.get("far_only", false))
 	if active_chunks.has(key):
-		return
+		var prev_c: ChunkData = active_chunks[key]
+		if prev_c.far_only == is_far_only:
+			return
+		prev_c.group.visible = false
+		_free_queue.append(prev_c.group)
+		active_chunks.erase(key)
 	var group: Node3D = _build_prop_chunk_node(payload)
 	var data := ChunkData.new()
 	data.group = group
+	data.far_only = is_far_only
 	data.obstacles.assign(payload["obstacles"])
 	data.shelters.assign(payload["shelters"])
 	data.anchors.assign(payload["anchors"])
+	group.position = Vector3(-origin_x, -origin_y, -origin_z)
 	add_child(group)
 	active_chunks[key] = data
 
 
-func _enqueue_prop_chunk_async(cx: int, cz: int, key: Vector2i) -> void:
+func _enqueue_prop_chunk_async(cx: int, cz: int, key: Vector2i, far_only: bool = false) -> void:
 	_queue_mutex.lock()
 	if _in_flight.has(key) or _pending_payloads.has(key) or _shutting_down:
 		_queue_mutex.unlock()
@@ -677,9 +1084,10 @@ func _enqueue_prop_chunk_async(cx: int, cz: int, key: Vector2i) -> void:
 	var vg_ref: AscentVoxelGen = voxel_gen
 	var hg_ref: VoxelGeneratorGraph = _cached_voxel_graph
 	var task_id: int = WorkerThreadPool.add_task(func() -> void:
-		var payload: Dictionary = AscentWorldFeatures.populate_voxel_chunk_features(cx, cz, vg_ref, hg_ref)
+		var payload: Dictionary = AscentWorldFeatures.populate_voxel_chunk_features(cx, cz, vg_ref, hg_ref, far_only)
 		payload["key"] = key
 		payload["gen_id"] = gen_id
+		payload["far_only"] = far_only
 		_queue_mutex.lock()
 		_in_flight.erase(key)
 		if not _shutting_down and gen_id == _generation_id:
@@ -697,8 +1105,9 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		_surface_terrain.call("update_streaming", Vector3(px, py, ref_z), dt, instant)
 	if chunk_debug_visible:
 		_rebuild_chunk_debug_grid(px, py, ref_z)
+	_poll_pending_distant_lod()
 	if absf(px - _distant_lod_center_x) > 1100.0:
-		_rebuild_distant_mountain_lod(px)
+		_rebuild_distant_mountain_lod(px, not instant)
 
 	# 2. Release completed background prop tasks cleanly
 	for i in range(_active_task_ids.size() - 1, -1, -1):
@@ -725,7 +1134,11 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		_in_flight.clear()
 		_pending_payloads.clear()
 		_queue_mutex.unlock()
-	var prop_dist: float = clampf(settings.render_distance * 0.72, 240.0, 440.0)
+	var near_prop_dist: float = clampf(settings.render_distance * 0.44, 280.0, 420.0)
+	var dy_above_forest: float = maxf(0.0, py - (bounds.II + 30.0))
+	var sphere_horiz_max: float = sqrt(maxf(0.0, pow(settings.render_distance * 0.88, 2.0) - dy_above_forest * dy_above_forest))
+	var far_forest_dist: float = minf(clampf(settings.render_distance * 0.84, 320.0, 840.0), maxf(near_prop_dist, sphere_horiz_max - 45.0))
+	var prop_dist: float = far_forest_dist
 	var grid_changed: bool = (
 		instant
 		or cur_cx != _last_stream_cx
@@ -738,23 +1151,29 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		_last_stream_cz = cur_cz
 		_last_stream_dist = prop_dist
 
-		var rad: int = clampi(int(ceilf(prop_dist / CHUNK_W)), 3, 6)
+		var rad: int = clampi(int(ceilf(far_forest_dist / CHUNK_W)), 4, 12)
 		var wanted: Dictionary = {}
 		var scored: Array[Dictionary] = []
-		var max_d_sq: float = prop_dist * prop_dist
+		var near_d_sq: float = near_prop_dist * near_prop_dist
+		var far_d_sq: float = far_forest_dist * far_forest_dist
+		var forest_y_ceil: float = bounds.II + 92.0
 		for dz in range(-rad, rad + 1):
 			var cz_c: int = cur_cz + dz
 			if cz_c > 4:
 				continue
 			var mid_dz: float = (float(cz_c) + 0.5) * CHUNK_D - ref_z
+			# Pre-check row elevation band once per cz_c: only Stage I / I->II forest rows stream trees past near_prop_dist!
+			var row_has_forest: bool = (voxel_gen.compute_base_y((float(cz_c) + 1.0) * CHUNK_D) - 65.0) < forest_y_ceil
 			for dx in range(-rad, rad + 1):
 				var cx_c: int = cur_cx + dx
 				var mid_dx: float = (float(cx_c) + 0.5) * CHUNK_W - px
 				var d_sq: float = mid_dx * mid_dx + mid_dz * mid_dz
-				if d_sq > max_d_sq and (absi(dx) > 1 or absi(dz) > 1):
-					continue
+				var is_near: bool = (d_sq <= near_d_sq) or (absi(dx) <= 1 and absi(dz) <= 1)
+				if not is_near:
+					if (not row_has_forest) or (d_sq > far_d_sq):
+						continue
 				var key := Vector2i(cx_c, cz_c)
-				wanted[key] = true
+				wanted[key] = not is_near # true => far_only lightweight tree vista chunk; false => full near detail chunk
 				scored.append({"key": key, "d": int(d_sq)})
 		scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["d"]) < int(b["d"]))
 		_cached_wanted = wanted
@@ -784,8 +1203,13 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		var stale: Array[Vector2i] = []
 		for pk_v in _pending_payloads.keys():
 			var pk: Vector2i = pk_v
-			if not _cached_wanted.has(pk) or active_chunks.has(pk):
+			if not _cached_wanted.has(pk):
 				stale.append(pk)
+			elif active_chunks.has(pk):
+				var ac_p: ChunkData = active_chunks[pk]
+				var want_far_p: bool = bool(_cached_wanted[pk])
+				if ac_p.far_only == want_far_p or (not ac_p.far_only and want_far_p):
+					stale.append(pk)
 		for sk in stale:
 			_pending_payloads.erase(sk)
 		for wk in _ordered_wanted:
@@ -798,7 +1222,7 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 	_queue_mutex.unlock()
 
 	var prop_commit_start_us: int = Time.get_ticks_usec()
-	var max_prop_commits: int = 12 if instant else 6
+	var max_prop_commits: int = 24 if instant else 6
 	var committed: int = 0
 	for rk in ready_keys:
 		if committed >= max_prop_commits:
@@ -813,14 +1237,20 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		if not payload.is_empty() and int(payload["gen_id"]) == cur_gen:
 			_commit_prop_payload(payload)
 			committed += 1
-			if not instant and (Time.get_ticks_usec() - prop_commit_start_us) >= 3500:
+			if not instant and (Time.get_ticks_usec() - prop_commit_start_us) >= 2000:
 				break
 
 	if in_flight_count < _max_in_flight:
 		for key in _ordered_wanted:
-			if active_chunks.has(key) or in_flight_snap.has(key) or pending_snap.has(key):
+			var want_far: bool = bool(_cached_wanted.get(key, false))
+			if active_chunks.has(key):
+				var ac_k: ChunkData = active_chunks[key]
+				# Keep already-built full chunks as-is when receding (visibility_range already culls grass/near-LOD past 290-360m!)
+				if ac_k.far_only == want_far or (not ac_k.far_only and want_far):
+					continue
+			if in_flight_snap.has(key) or pending_snap.has(key):
 				continue
-			_enqueue_prop_chunk_async(key.x, key.y, key)
+			_enqueue_prop_chunk_async(key.x, key.y, key, want_far)
 			in_flight_count += 1
 			if in_flight_count >= _max_in_flight:
 				break
@@ -870,7 +1300,7 @@ func get_nearby_caves(_px: float, _py: float, _pz: float = NAN) -> Array[AscentW
 
 
 func find_aimed_anchor(camera: Camera3D, px: float, py: float, max_dist: float = 4.0, pz: float = NAN) -> Dictionary:
-	var orig: Vector3 = camera.global_position
+	var orig: Vector3 = camera.global_position + Vector3(origin_x, origin_y, origin_z)
 	var ray_dir: Vector3 = -camera.global_transform.basis.z.normalized()
 	var best_score: float = INF
 	var best_anchor: AscentWorldFeatures.AnchorPointData = null
@@ -919,13 +1349,31 @@ func query_ground_at(px: float, py: float, pz: float) -> Dictionary:
 
 
 func query_vehicle_ground_at(px: float, py: float, pz: float, max_step_up: float = 3.2) -> Dictionary:
-	var hit: Dictionary = _raycast_voxel(Vector3(px, py + max_step_up, pz), Vector3(px, py - 10.0, pz))
+	var hit: Dictionary = _raycast_voxel(Vector3(px, py + max_step_up, pz), Vector3(px, py - 3.6, pz))
 	if not hit.is_empty():
 		var hp: Vector3 = hit["pos"]
 		var hn: Vector3 = hit["normal"]
 		if hn.y >= 0.02 and hp.y <= py + max_step_up:
 			return {"y": hp.y, "nx": hn.x, "ny": hn.y, "nz": hn.z}
 	return {"y": -INF, "nx": 0.0, "ny": 1.0, "nz": 0.0}
+
+
+# Ultra-fast vehicle ground & normal query (~8-9 eval_sdf calls instead of 28-35 from full raycast_sdf, exact symmetric normal!)
+func query_vehicle_ground_fast(px: float, py_hint: float, pz: float, ny_hint: float = 0.85) -> Dictionary:
+	if voxel_gen == null:
+		return {"y": -INF, "nx": 0.0, "ny": 1.0, "nz": 0.0}
+	var hy: float = voxel_gen.find_wheel_surface_y_fast(px, py_hint, pz, ny_hint)
+	if hy > -INF:
+		var hn: Vector3 = voxel_gen.eval_normal(px, hy, pz, 0.55)
+		if hn.y >= 0.02:
+			return {"y": hy, "nx": hn.x, "ny": hn.y, "nz": hn.z}
+	return {"y": -INF, "nx": 0.0, "ny": 1.0, "nz": 0.0}
+
+
+func query_wheel_height_fast(px: float, py_hint: float, pz: float, ny_hint: float = 0.85) -> float:
+	if voxel_gen == null:
+		return -INF
+	return voxel_gen.find_wheel_surface_y_fast(px, py_hint, pz, ny_hint)
 
 
 func resolve_wall_spheres(
@@ -950,7 +1398,7 @@ func resolve_wall_spheres(
 	for sphere_y in [0.65, 1.32, 1.66]:
 		var s: float = voxel_gen.eval_sdf(out_px, out_py + sphere_y, out_pz)
 		if s < player_radius:
-			var n: Vector3 = voxel_gen.eval_normal(out_px, out_py + sphere_y, out_pz, 0.5)
+			var n: Vector3 = voxel_gen.eval_normal_fast(out_px, out_py + sphere_y, out_pz, s, 0.5)
 			if n.y < max_walk_ny or n.y < -0.15:
 				var pen: float = minf(player_radius - s, 1.25)
 				out_px += n.x * pen
@@ -980,27 +1428,40 @@ func resolve_vehicle_walls(
 	var out_vx: float = vx
 	var out_vz: float = vz
 
-	var wall_r: float = clampf(body_radius * 0.62, 0.55, 0.85)
-	# Only push back against genuine steep cliffs (n.y < max_climb_ny) or low cave overhangs (n.y < -0.15),
-	# never unconditionally blocking drivable concave ramps.
-	for sphere_y in [0.68, 1.30]:
-		var s: float = voxel_gen.eval_sdf(out_px, out_py + sphere_y, out_pz)
-		if s < wall_r:
-			var n: Vector3 = voxel_gen.eval_normal(out_px, out_py + sphere_y, out_pz, 0.65)
-			if n.y < max_climb_ny or n.y < -0.15:
-				var pen: float = minf(wall_r - s, 1.40)
-				out_px += n.x * pen
-				out_pz += n.z * pen
-				var dot_v: float = out_vx * n.x + out_vz * n.z
-				if dot_v < 0.0:
-					out_vx -= dot_v * n.x
-					out_vz -= dot_v * n.z
+	var wall_r: float = clampf(body_radius * 0.66, 0.60, 0.86)
+	# Check mid-body sphere first; if well clear of any wall/cliff, skip the upper sphere check completely!
+	var s_mid: float = voxel_gen.eval_sdf(out_px, out_py + 1.25, out_pz)
+	var hit_wall: bool = false
+	if s_mid < wall_r:
+		var n_m: Vector3 = voxel_gen.eval_normal_fast(out_px, out_py + 1.25, out_pz, s_mid, 0.65)
+		if n_m.y < max_climb_ny or n_m.y < -0.15:
+			var pen_m: float = minf((wall_r - s_mid) * 0.65, 0.28)
+			out_px += n_m.x * pen_m
+			out_pz += n_m.z * pen_m
+			var dot_m: float = out_vx * n_m.x + out_vz * n_m.z
+			if dot_m < 0.0:
+				out_vx -= dot_m * n_m.x * 0.92
+				out_vz -= dot_m * n_m.z * 0.92
+			hit_wall = true
+	if s_mid < wall_r + 0.95:
+		var s_top: float = voxel_gen.eval_sdf(out_px, out_py + 1.92, out_pz)
+		if s_top < wall_r:
+			var n_t: Vector3 = voxel_gen.eval_normal_fast(out_px, out_py + 1.92, out_pz, s_top, 0.65)
+			if n_t.y < max_climb_ny or n_t.y < -0.15:
+				var pen_t: float = minf((wall_r - s_top) * 0.65, 0.28)
+				out_px += n_t.x * pen_t
+				out_pz += n_t.z * pen_t
+				var dot_t: float = out_vx * n_t.x + out_vz * n_t.z
+				if dot_t < 0.0:
+					out_vx -= dot_t * n_t.x * 0.92
+					out_vz -= dot_t * n_t.z * 0.92
+				hit_wall = true
 
-	return {"px": out_px, "py": out_py, "pz": out_pz, "vx": out_vx, "vz": out_vz}
+	return {"px": out_px, "py": out_py, "pz": out_pz, "vx": out_vx, "vz": out_vz, "s_mid": s_mid, "hit_wall": hit_wall}
 
 
 func raycast_mountain_surface(camera: Camera3D, _px: float, _py: float, max_dist: float = 3.4) -> Dictionary:
-	var orig: Vector3 = camera.global_position
+	var orig: Vector3 = camera.global_position + Vector3(origin_x, origin_y, origin_z)
 	var ray_dir: Vector3 = -camera.global_transform.basis.z.normalized()
 	return _raycast_voxel(orig, orig + ray_dir * max_dist)
 

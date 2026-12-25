@@ -81,6 +81,16 @@ var _inspector_title: Label
 var _inspector_legend: Label
 var _inspector_probe: Label
 var _inspector_probe_accum: float = 0.0
+var _origin_debug_visible: bool = false
+var _origin_debug_layer: CanvasLayer
+var _origin_debug_panel: PanelContainer
+var _origin_debug_label: Label
+var _dbg_prev_rv_pos: Vector3 = Vector3.ZERO
+var _dbg_prev_rv_basis: Basis = Basis.IDENTITY
+var _dbg_prev_rv_valid: bool = false
+var _dbg_peak_pos_mm: float = 0.0
+var _dbg_peak_rot_deg: float = 0.0
+var _dbg_peak_timer: float = 0.0
 
 var is_active: bool = false
 var has_started: bool = false
@@ -98,6 +108,12 @@ var _rng := RandomNumberGenerator.new()
 
 var rover: RoverVehicle
 var in_car: bool = false
+var in_car_cabin: bool = false
+var _in_car_doorway: bool = false
+var _doorway_t: float = 0.0
+var _cur_eye_height: float = EYE_HEIGHT
+var _cabin_cam_roll: float = 0.0
+var _cabin_cam_pitch_off: float = 0.0
 var _car_mouse_timer: float = 0.0
 var _car_thrust_pressed: bool = false
 var _car_spike_just_pressed: bool = false
@@ -121,7 +137,10 @@ static func ensure_input_map() -> void:
 	_bind_keys("jump", [KEY_SPACE])
 	_bind_keys("sprint", [KEY_SHIFT])
 	_bind_keys("crouch", [KEY_C, KEY_CTRL])
-	_bind_keys("toggle_car", [KEY_E])
+	_bind_keys("toggle_car", [KEY_X])
+	_bind_keys("interact_vehicle", [KEY_E])
+	_bind_keys("cycle_vehicle_model", [KEY_M])
+	_bind_keys("toggle_rover_texture", [KEY_U])
 	_bind_keys("toggle_headlights", [KEY_Z])
 	_bind_keys("toggle_picks", [KEY_Q])
 	_bind_keys("use_rope", [KEY_R])
@@ -133,6 +152,7 @@ static func ensure_input_map() -> void:
 	_bind_keys("trigger_storm", [KEY_T])
 	_bind_keys("toggle_chunk_debug", [KEY_F3])
 	_bind_keys("toggle_terrain_inspector", [KEY_F4])
+	_bind_keys("toggle_origin_debug", [KEY_F5])
 	_bind_keys("toggle_voxel_lods", [KEY_L])
 	_bind_keys("toggle_fullscreen", [KEY_F11])
 	_bind_mouse("climb_left", MOUSE_BUTTON_LEFT)
@@ -181,7 +201,7 @@ func setup(
 		camera.name = "Camera3D"
 		add_child(camera)
 	camera.fov = settings.base_fov
-	camera.near = 0.05
+	camera.near = 0.12
 	camera.far = maxf(14000.0, settings.render_distance * 2.5)
 	camera.rotation_order = EULER_ORDER_YXZ
 	camera.current = true
@@ -213,7 +233,8 @@ func setup(
 	rover = RoverVehicle.new()
 	rover.name = "RoverVehicle"
 	world.add_child(rover)
-	rover.setup(world)
+	rover.setup(world, settings.vehicle_model)
+	rover.set_texture_enabled(settings.rover_texture_enabled)
 
 	_rebuild_timer = Timer.new()
 	_rebuild_timer.wait_time = 0.12
@@ -226,6 +247,11 @@ func setup(
 		pz = world.get_mountain_z_at(px, 4.0) + 3.0
 		py = world.get_surface_y_fast(px, pz, 4.0) + 0.15
 		peak_air_y = py
+		_sync_render_origin()
+		if rover != null:
+			rover.spawn_at_player(px + 4.8, py, pz + 2.4, 0.0)
+	else:
+		_sync_render_origin()
 	_climb_ctrl.reset(py)
 	_prev_px = px
 	_prev_py = py
@@ -234,7 +260,37 @@ func setup(
 
 	world.update_streaming_chunks(px, py, true, 16, pz)
 	_sync_camera_transform()
+	_log_origin_status("SPAWN")
 	_emit_hud_immediate()
+
+
+func _sync_render_origin() -> void:
+	if world == null:
+		return
+	var orig_delta: Vector3 = world.update_render_origin(px, py, pz)
+	if orig_delta != Vector3.ZERO:
+		if camera != null:
+			camera.position -= orig_delta
+		if rover != null:
+			rover.on_origin_shifted(orig_delta)
+		if gear != null:
+			gear.on_origin_shifted(orig_delta)
+		if atmosphere != null:
+			atmosphere.on_origin_shifted(orig_delta)
+		_dbg_prev_rv_valid = false
+
+
+func _log_origin_status(tag: String) -> void:
+	if world == null:
+		return
+	var rv_w: String = "(none)"
+	var rv_r: String = "(none)"
+	if rover != null and rover.deployed:
+		rv_w = "(%.3f, %.3f, %.3f)" % [rover.pos_x, rover.pos_y, rover.pos_z]
+		rv_r = "(%.3f, %.3f, %.3f)" % [rover.position.x, rover.position.y, rover.position.z]
+	print("[FloatingOrigin:%s] origin=(%.0f,%.0f,%.0f) player_w=(%.3f,%.3f,%.3f) rover_w=%s rover_r=%s yaw=%.3f" % [
+		tag, world.origin_x, world.origin_y, world.origin_z, px, py, pz, rv_w, rv_r, yaw
+	])
 
 
 func _notification(what: int) -> void:
@@ -268,7 +324,7 @@ func save_session() -> void:
 		"px": px,
 		"py": py,
 		"pz": pz,
-		"yaw": yaw,
+		"yaw": wrapf(yaw, -PI, PI),
 		"pitch": pitch,
 		"best_elevation": best_elevation,
 		"stage_idx": int(sm["idx"]),
@@ -278,10 +334,10 @@ func save_session() -> void:
 		"dev_fly": dev_fly,
 		"dev_speed_idx": dev_speed_idx,
 		"rover_spawned": rover != null and rover.visible,
-		"rover_x": rover.pos.x if rover != null else 0.0,
-		"rover_y": rover.pos.y if rover != null else 0.0,
-		"rover_z": rover.pos.z if rover != null else 0.0,
-		"rover_yaw": rover.car_yaw if rover != null else 0.0,
+		"rover_x": rover.pos_x if rover != null else 0.0,
+		"rover_y": rover.pos_y if rover != null else 0.0,
+		"rover_z": rover.pos_z if rover != null else 0.0,
+		"rover_yaw": wrapf(rover.car_yaw, -PI, PI) if rover != null else 0.0,
 		"rover_headlights": rover.headlights_on if rover != null else false,
 		"rover_spikes": rover.spikes_deployed if rover != null else false,
 	}
@@ -327,7 +383,7 @@ func _load_session() -> bool:
 	else:
 		py = saved_py
 
-	yaw = float(d.get("yaw", 0.0))
+	yaw = wrapf(float(d.get("yaw", 0.0)), -PI, PI)
 	pitch = clampf(float(d.get("pitch", 0.12)), -1.45, 1.45)
 	best_elevation = maxf(float(d.get("best_elevation", py)), py)
 	dev_active = bool(d.get("dev_active", false))
@@ -347,13 +403,14 @@ func _load_session() -> bool:
 				py = maxf(py, surf_y + 0.15)
 
 	peak_air_y = py
+	_sync_render_origin()
 	var want_in_car: bool = bool(d.get("in_car", false))
 	var want_rover: bool = bool(d.get("rover_spawned", false)) or want_in_car
 	if want_rover and rover != null:
 		var rx: float = px if (want_in_car or stage_remapped) else float(d.get("rover_x", px))
 		var rz: float = pz if (want_in_car or stage_remapped) else float(d.get("rover_z", pz))
 		var ry: float = py if (want_in_car or stage_remapped) else maxf(float(d.get("rover_y", py)), world.get_surface_y_fast(rx, rz, py) + 0.25)
-		var ryaw: float = float(d.get("rover_yaw", yaw))
+		var ryaw: float = wrapf(float(d.get("rover_yaw", yaw)), -PI, PI)
 		rover.deployed = true
 		rover.visible = true
 		rover.warp_to(rx, ry, rz, ryaw)
@@ -369,6 +426,11 @@ func _load_session() -> bool:
 
 
 func update_settings(next: AscentSettings) -> void:
+	if rover != null:
+		if next.vehicle_model != settings.vehicle_model:
+			rover.set_vehicle_model(next.vehicle_model)
+		if next.rover_texture_enabled != settings.rover_texture_enabled:
+			rover.set_texture_enabled(next.rover_texture_enabled)
 	var terrain_changed: bool = (
 		not is_equal_approx(next.overall_steepness, settings.overall_steepness)
 		or not is_equal_approx(next.stage1_steepness, settings.stage1_steepness)
@@ -379,6 +441,10 @@ func update_settings(next: AscentSettings) -> void:
 		or not is_equal_approx(next.pass_width, settings.pass_width)
 		or not is_equal_approx(next.cliff_relief, settings.cliff_relief)
 		or not is_equal_approx(next.stage_length_scale, settings.stage_length_scale)
+		or not is_equal_approx(next.stage1_length, settings.stage1_length)
+		or not is_equal_approx(next.stage2_length, settings.stage2_length)
+		or not is_equal_approx(next.stage3_length, settings.stage3_length)
+		or not is_equal_approx(next.stage4_length, settings.stage4_length)
 		or next.terrain_seed != settings.terrain_seed
 		or not is_equal_approx(next.hill_height, settings.hill_height)
 		or not is_equal_approx(next.hill_scale, settings.hill_scale)
@@ -401,7 +467,13 @@ func update_settings(next: AscentSettings) -> void:
 		or not is_equal_approx(next.stacked_hill_chance, settings.stacked_hill_chance)
 		or not is_equal_approx(next.hill_spacing, settings.hill_spacing)
 		or not is_equal_approx(next.terrain_realism, settings.terrain_realism)
+		or not is_equal_approx(next.massif_architecture, settings.massif_architecture)
+		or not is_equal_approx(next.cliff_headwalls, settings.cliff_headwalls)
+		or not is_equal_approx(next.erosion_gullies, settings.erosion_gullies)
 		or JSON.stringify(next.terrain_curves) != JSON.stringify(settings.terrain_curves)
+		or JSON.stringify(next.stage_biome_mixes) != JSON.stringify(settings.stage_biome_mixes)
+		or JSON.stringify(next.stage_mix_modes) != JSON.stringify(settings.stage_mix_modes)
+		or JSON.stringify(next.stage_mix_smooth) != JSON.stringify(settings.stage_mix_smooth)
 	)
 	var render_dist_changed: bool = not is_equal_approx(next.render_distance, settings.render_distance)
 	var vsync_changed: bool = next.vsync_enabled != settings.vsync_enabled
@@ -482,6 +554,8 @@ func set_terrain_lab_open(open: bool) -> void:
 		pause_game()
 	if _inspector_panel != null:
 		_inspector_panel.visible = (not open) and (terrain_debug_mode > 0)
+	if _origin_debug_panel != null:
+		_origin_debug_panel.visible = (not open) and _origin_debug_visible
 
 
 func toggle_test_storm() -> void:
@@ -603,10 +677,120 @@ func cycle_terrain_inspector(turn_off: bool = false) -> void:
 	_update_inspector_probe()
 
 
+func _ensure_origin_debug_hud() -> void:
+	if _origin_debug_layer != null:
+		return
+	_origin_debug_layer = CanvasLayer.new()
+	_origin_debug_layer.name = "OriginPrecisionDebugHUD"
+	_origin_debug_layer.layer = 42
+	add_child(_origin_debug_layer)
+
+	_origin_debug_panel = PanelContainer.new()
+	_origin_debug_panel.anchor_left = 1.0
+	_origin_debug_panel.anchor_right = 1.0
+	_origin_debug_panel.anchor_top = 0.0
+	_origin_debug_panel.anchor_bottom = 0.0
+	_origin_debug_panel.offset_left = -460.0
+	_origin_debug_panel.offset_right = -12.0
+	_origin_debug_panel.offset_top = 12.0
+	_origin_debug_panel.offset_bottom = 178.0
+	_origin_debug_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.04, 0.06, 0.09, 0.86)
+	sb.border_color = Color(0.35, 0.90, 0.65, 0.72)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(6)
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 10.0
+	sb.content_margin_top = 8.0
+	sb.content_margin_bottom = 8.0
+	_origin_debug_panel.add_theme_stylebox_override("panel", sb)
+	_origin_debug_panel.visible = false
+	_origin_debug_layer.add_child(_origin_debug_panel)
+
+	_origin_debug_label = Label.new()
+	_origin_debug_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_origin_debug_label.add_theme_font_size_override("font_size", 12)
+	_origin_debug_label.add_theme_color_override("font_color", Color(0.86, 0.98, 0.90, 0.98))
+	_origin_debug_panel.add_child(_origin_debug_label)
+
+
+func toggle_origin_debug() -> void:
+	_ensure_origin_debug_hud()
+	_origin_debug_visible = not _origin_debug_visible
+	_origin_debug_panel.visible = _origin_debug_visible and not terrain_lab_open
+	_dbg_peak_pos_mm = 0.0
+	_dbg_peak_rot_deg = 0.0
+	_dbg_peak_timer = 0.0
+	_dbg_prev_rv_valid = false
+	_log_origin_status("F5_TOGGLE")
+	badge_triggered.emit("Floating-Origin & Jitter Monitor: ON (F5)" if _origin_debug_visible else "Floating-Origin & Jitter Monitor: OFF")
+
+
+func _update_origin_debug_hud(dt: float) -> void:
+	if not _origin_debug_visible or _origin_debug_label == null or world == null or camera == null:
+		return
+	var rv_pos_mm: float = 0.0
+	var rv_rot_deg: float = 0.0
+	var rv_max_axis: float = 0.0
+	var rv_ulp_mm: float = 0.0
+	var rv_state: String = "NO ROVER"
+	var rv_w_txt: String = "—"
+	var rv_r_txt: String = "—"
+	var rv_yaw_val: float = 0.0
+	if rover != null and rover.deployed:
+		if _dbg_prev_rv_valid:
+			rv_pos_mm = rover.position.distance_to(_dbg_prev_rv_pos) * 1000.0
+			var q_cur := Quaternion(rover.basis.orthonormalized())
+			var q_prv := Quaternion(_dbg_prev_rv_basis.orthonormalized())
+			var dot_q: float = clampf(absf(q_cur.dot(q_prv)), 0.0, 1.0)
+			rv_rot_deg = rad_to_deg(2.0 * acos(dot_q))
+		_dbg_prev_rv_pos = rover.position
+		_dbg_prev_rv_basis = rover.basis
+		_dbg_prev_rv_valid = true
+		rv_max_axis = maxf(absf(rover.position.x), maxf(absf(rover.position.y), absf(rover.position.z)))
+		var exp2: float = pow(2.0, floorf(log(maxf(1.0, rv_max_axis)) / log(2.0)))
+		rv_ulp_mm = (exp2 / 8388608.0) * 1000.0
+		rv_w_txt = "(%.2f, %.2f, %.2f)" % [rover.pos_x, rover.pos_y, rover.pos_z]
+		rv_r_txt = "(%.2f, %.2f, %.2f)" % [rover.position.x, rover.position.y, rover.position.z]
+		rv_yaw_val = rover.car_yaw
+		var mode_tag: String = "DRIVE" if in_car else ("CABIN" if in_car_cabin else ("FLY" if (dev_active and dev_fly) else "FOOT"))
+		var phys_tag: String = "SPIKED" if rover.spikes_deployed else ("AIR" if not rover.grounded else ("MOVE" if rover.speed_mps > 0.1 else "PARK"))
+		var cam_tag: String = "1P-COCKPIT" if (in_car and rover.cockpit_view) else ("3P-CHASE" if in_car else "1P-FOOT")
+		rv_state = "%s · %s · %s" % [mode_tag, phys_tag, cam_tag]
+	_dbg_peak_timer += dt
+	if _dbg_peak_timer >= 2.0:
+		_dbg_peak_timer = 0.0
+		_dbg_peak_pos_mm = rv_pos_mm
+		_dbg_peak_rot_deg = rv_rot_deg
+	else:
+		_dbg_peak_pos_mm = maxf(_dbg_peak_pos_mm, rv_pos_mm)
+		_dbg_peak_rot_deg = maxf(_dbg_peak_rot_deg, rv_rot_deg)
+	var cam_r: Vector3 = camera.position
+	_origin_debug_label.text = (
+		"F5 FLOATING-ORIGIN & JITTER MONITOR [%s]\n"
+		+ "Origin (512m): (%.0f, %.0f, %.0f)\n"
+		+ "Player World:  (%.2f, %.2f, %.2f)  yaw=%.3f\n"
+		+ "Rover World:   %s  yaw=%.3f\n"
+		+ "Rover Render:  %s  max=%.1fm (f32 ULP %.4fmm)\n"
+		+ "Cam Render:    (%.2f, %.2f, %.2f)\n"
+		+ "Rover Frame d: %.4fmm / %.4fdeg  (2s peak: %.4fmm / %.4fdeg)"
+	) % [
+		rv_state,
+		world.origin_x, world.origin_y, world.origin_z,
+		px, py, pz, yaw,
+		rv_w_txt, rv_yaw_val,
+		rv_r_txt, rv_max_axis, rv_ulp_mm,
+		cam_r.x, cam_r.y, cam_r.z,
+		rv_pos_mm, rv_rot_deg, _dbg_peak_pos_mm, _dbg_peak_rot_deg,
+	]
+
+
 func _update_inspector_probe() -> void:
 	if terrain_debug_mode <= 0 or _inspector_probe == null or camera == null or world == null or world.voxel_gen == null:
 		return
-	var orig: Vector3 = camera.global_position
+	var orig: Vector3 = camera.global_position + world.get_origin_vec()
 	var fwd: Vector3 = -camera.global_transform.basis.z
 	var hit: Dictionary = world.voxel_gen.raycast_sdf(orig, fwd, 220.0)
 	if hit.is_empty():
@@ -675,10 +859,11 @@ func cycle_current_stage_fog() -> void:
 	_emit_hud_immediate()
 
 
-func warp_to_stage(stage_num: int) -> void:
+func warp_to_stage(stage_num: int, from_ui: bool = false) -> void:
+	var clamped_stage: int = clampi(stage_num, 1, 4)
 	var b: AscentSettings.StageBounds = world.get_bounds()
 	var target_ys: Array[float] = [4.0, b.II + 12.0, b.III + 12.0, b.IV + 12.0]
-	var wy: float = target_ys[clampi(stage_num - 1, 0, target_ys.size() - 1)]
+	var wy: float = target_ys[clamped_stage - 1]
 	var wz: float = world.get_mountain_z_at(px, wy) + 3.0
 	py = world.get_surface_y_fast(px, wz, wy) + 0.45
 	pz = wz
@@ -697,69 +882,172 @@ func warp_to_stage(stage_num: int) -> void:
 	right_pick.planted = false
 	_climb_ctrl.reset(py)
 	_rope_ctrl.reset_rope_state(rope, gear)
+	_sync_render_origin()
 	if in_car and rover != null:
 		rover.warp_to(px, py, pz, yaw)
 	_stream_lead = Vector3.ZERO
 	world.update_streaming_chunks(px, py, true, 16, pz)
 	save_session()
-	_emit_hud_immediate()
+	badge_triggered.emit("Warped to Stage %d" % clamped_stage)
+	if from_ui:
+		settings_open = false
+		start_game()
+	else:
+		_emit_hud_immediate()
+
+
+
+func _exit_driver_seat(from_ui: bool = false) -> void:
+	if rover == null or not in_car:
+		return
+	if rover.has_interior:
+		var stand_p: Dictionary = rover.get_cabin_stand_position_f64()
+		px = float(stand_p["x"])
+		py = float(stand_p["y"])
+		pz = float(stand_p["z"])
+		vx = 0.0
+		vy = 0.0
+		vz = 0.0
+		grounded = true
+		standing_on_obstacle = true
+		in_car = false
+		in_car_cabin = true
+		_in_car_doorway = false
+		_doorway_t = 0.0
+		_cur_eye_height = 0.78
+		rover.occupied = false
+		rover.cockpit_view = false
+		_car_thrust_pressed = false
+		_car_spike_just_pressed = false
+		_car_fov_delta = 0.0
+		audio.update_car_engine(false, 0.0, 0.0, false, false)
+		audio.play_car_latch(false)
+		badge_triggered.emit("Inside Cabin — [E] Open Doors · Walk to Wheel + [E] Drive")
+		if from_ui:
+			start_game()
+		else:
+			_emit_hud_immediate()
+		return
+	var exit_p: Dictionary = rover.find_safe_exit_position_f64()
+	px = float(exit_p["x"])
+	py = float(exit_p["y"])
+	pz = float(exit_p["z"])
+	_prev_px = px
+	_prev_py = py
+	_prev_pz = pz
+	_player_speed_mps = 0.0
+	vx = 0.0
+	vy = 0.0
+	vz = 0.0
+	grounded = true
+	peak_air_y = py
+	in_car = false
+	in_car_cabin = false
+	rover.occupied = false
+	_car_thrust_pressed = false
+	_car_spike_just_pressed = false
+	_car_fov_delta = 0.0
+	pitch = clampf(pitch, -1.25, 1.25)
+	audio.update_car_engine(false, 0.0, 0.0, false, false)
+	audio.play_car_latch(false)
+	badge_triggered.emit("Exited Snow Crawler (Press E Near Crawler to Drive)")
+	if from_ui:
+		start_game()
+	else:
+		_emit_hud_immediate()
+
+
+func _enter_driver_seat(from_ui: bool = false) -> void:
+	if rover == null:
+		return
+	if dev_fly:
+		dev_fly = false
+	if picks_equipped:
+		_toggle_picks(0)
+	left_pick.held = false
+	left_pick.planted = false
+	right_pick.held = false
+	right_pick.planted = false
+	if rope.active or rope.planting:
+		_rope_ctrl.reset_rope_state(rope, gear)
+	in_car = true
+	in_car_cabin = false
+	_in_car_doorway = false
+	_doorway_t = 0.0
+	rover.occupied = true
+	rover.door_open_target = false
+	rover.cabinet_open_target = false
+	rover.rear_door_open_target = false
+	yaw = rover.car_yaw
+	pitch = -0.05
+	_car_mouse_timer = 0.0
+	_car_spike_just_pressed = false
+	audio.play_car_latch(true)
+	rover.start_ignition(audio)
+	badge_triggered.emit("Driving Snow Crawler — Scroll: Cockpit · U: Texture · E: Stand Up")
+	if from_ui:
+		start_game()
+	else:
+		_emit_hud_immediate()
 
 
 func toggle_car(from_ui: bool = false) -> void:
 	if rover == null:
 		return
 	if in_car:
-		var exit_p: Vector3 = rover.find_safe_exit_position()
-		px = exit_p.x
-		py = exit_p.y
-		pz = exit_p.z
-		_prev_px = px
-		_prev_py = py
-		_prev_pz = pz
-		_player_speed_mps = 0.0
-		vx = 0.0
-		vy = 0.0
-		vz = 0.0
-		grounded = true
-		peak_air_y = py
-		in_car = false
-		rover.occupied = false
-		_car_thrust_pressed = false
-		_car_spike_just_pressed = false
-		_car_fov_delta = 0.0
-		pitch = clampf(pitch, -1.25, 1.25)
-		audio.update_car_engine(false, 0.0, 0.0, false, false)
-		audio.play_car_latch(false)
-		badge_triggered.emit("Exited Snow Crawler (Press E Near Crawler to Re-Enter)")
-	else:
-		if dev_fly:
-			dev_fly = false
-		if picks_equipped:
-			_toggle_picks(0)
-		left_pick.held = false
-		left_pick.planted = false
-		right_pick.held = false
-		right_pick.planted = false
-		if rope.active or rope.planting:
-			_rope_ctrl.reset_rope_state(rope, gear)
-		var dist_to_rover: float = Vector3(px - rover.pos.x, py - rover.pos.y, pz - rover.pos.z).length()
-		if not rover.deployed or dist_to_rover > 9.0:
-			rover.spawn_at_player(px, py, pz, yaw)
-			badge_triggered.emit("Snow Crawler Deployed! Shift: Boost · Space: Float · Hold R: Spikes · Z: Lights")
-		else:
-			badge_triggered.emit("Entered Snow Crawler · Shift: Boost · Space: Float · Hold R: Spikes · Z: Lights · E: Exit")
-		in_car = true
-		rover.occupied = true
-		yaw = rover.car_yaw
-		pitch = -0.05
-		_car_mouse_timer = 0.0
-		_car_spike_just_pressed = false
-		audio.play_car_latch(true)
-		rover.start_ignition(audio)
+		if from_ui:
+			_exit_driver_seat(true)
+		return
+	if not dev_active:
+		badge_triggered.emit("Vehicle Spawn is Creative Mode Only (Press G for Dev Mode)")
+		_emit_hud_immediate()
+		return
+	if dev_fly:
+		dev_fly = false
+	if picks_equipped:
+		_toggle_picks(0)
+	left_pick.held = false
+	left_pick.planted = false
+	right_pick.held = false
+	right_pick.planted = false
+	if rope.active or rope.planting:
+		_rope_ctrl.reset_rope_state(rope, gear)
+	rover.spawn_at_player(px, py, pz, yaw)
+	rover.door_open_target = true
+	var side_p: Dictionary = rover.find_safe_exit_position_f64()
+	px = float(side_p["x"])
+	py = float(side_p["y"])
+	pz = float(side_p["z"])
+	in_car_cabin = false
+	_in_car_doorway = false
+	_doorway_t = 0.0
+	grounded = true
+	peak_air_y = py
+	audio.play_car_latch(true)
+	badge_triggered.emit("Snow Crawler Spawned — Walk Inside & Press [E] at Wheel to Drive")
 	if from_ui:
 		start_game()
 	else:
 		_emit_hud_immediate()
+
+
+func cycle_vehicle_model() -> void:
+	settings.vehicle_model = (settings.vehicle_model + 1) % 3
+	settings.save_to_disk()
+	var label: String = VehicleMeshBuilder.get_model_label(settings.vehicle_model)
+	if rover != null:
+		label = rover.set_vehicle_model(settings.vehicle_model)
+	badge_triggered.emit("Crawler Model: " + label)
+	_emit_hud_immediate()
+
+
+func toggle_rover_texture() -> void:
+	settings.rover_texture_enabled = not settings.rover_texture_enabled
+	settings.save_to_disk()
+	if rover != null:
+		rover.set_texture_enabled(settings.rover_texture_enabled)
+	badge_triggered.emit("Rover Texture: ON (PBR)" if settings.rover_texture_enabled else "Rover Texture: OFF (Flat Low-Poly)")
+	_emit_hud_immediate()
 
 
 func stamina_reset() -> void:
@@ -772,6 +1060,7 @@ func stamina_reset() -> void:
 func _respawn_at_base() -> void:
 	if in_car and rover != null:
 		in_car = false
+		in_car_cabin = false
 		rover.occupied = false
 		audio.update_car_engine(false, 0.0, 0.0, false, false)
 	px = 0.0
@@ -795,6 +1084,7 @@ func _respawn_at_base() -> void:
 	right_pick.planted = false
 	_climb_ctrl.reset(py)
 	_rope_ctrl.reset_rope_state(rope, gear)
+	_sync_render_origin()
 	_stream_lead = Vector3.ZERO
 	world.update_streaming_chunks(px, py, true, 16, pz)
 	save_session()
@@ -857,10 +1147,10 @@ func _input(event: InputEvent) -> void:
 		if is_active and not settings_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var mm := event as InputEventMouseMotion
 			var sens: float = 0.0022 * settings.mouse_sensitivity
-			yaw -= mm.relative.x * sens
+			yaw = wrapf(yaw - mm.relative.x * sens, -PI, PI)
 			pitch = clampf(pitch - mm.relative.y * sens, -1.48, 1.48)
 			if in_car:
-				_car_mouse_timer = 0.90
+				_car_mouse_timer = 4.5
 		return
 
 	if event.is_action_pressed("toggle_fullscreen"):
@@ -870,6 +1160,13 @@ func _input(event: InputEvent) -> void:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		else:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		return
+
+	var focused_ctrl: Control = get_viewport().gui_get_focus_owner()
+	if focused_ctrl is LineEdit or focused_ctrl is TextEdit:
+		if event.is_action_pressed("ui_cancel"):
+			focused_ctrl.release_focus()
+			get_viewport().set_input_as_handled()
 		return
 
 	if event.is_action_pressed("toggle_settings"):
@@ -918,6 +1215,43 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_car"):
 		toggle_car()
 		return
+	elif event.is_action_pressed("interact_vehicle"):
+		if in_car:
+			_exit_driver_seat()
+			return
+		if rover != null and rover.deployed:
+			var ia: Dictionary = rover.try_interact_vehicle_f64(px, py, pz, in_car_cabin, dev_active and dev_fly)
+			var act: String = str(ia["action"])
+			if not act.is_empty():
+				if act == "drive":
+					_enter_driver_seat()
+					return
+				elif act == "door_open":
+					audio.play_car_latch(true)
+					badge_triggered.emit("Side Door Opened")
+				elif act == "door_close":
+					audio.play_car_latch(false)
+					badge_triggered.emit("Side Door Closed")
+				elif act == "cabinet_open":
+					audio.play_cabinet_latch(true)
+					badge_triggered.emit("Electrical Cabinet Opened")
+				elif act == "cabinet_close":
+					audio.play_cabinet_latch(false)
+					badge_triggered.emit("Electrical Cabinet Closed")
+				elif act == "rear_open":
+					audio.play_car_latch(true)
+					badge_triggered.emit("Rear Double Doors Opened")
+				elif act == "rear_close":
+					audio.play_car_latch(false)
+					badge_triggered.emit("Rear Double Doors Closed")
+				_emit_hud_immediate()
+				return
+	elif event.is_action_pressed("cycle_vehicle_model"):
+		cycle_vehicle_model()
+		return
+	elif event.is_action_pressed("toggle_rover_texture"):
+		toggle_rover_texture()
+		return
 	elif event.is_action_pressed("toggle_headlights"):
 		if in_car and rover != null:
 			var hl_on: bool = rover.toggle_headlights(audio)
@@ -937,6 +1271,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	elif event.is_action_pressed("toggle_terrain_inspector"):
 		cycle_terrain_inspector(Input.is_key_pressed(KEY_SHIFT))
+		return
+	elif event.is_action_pressed("toggle_origin_debug"):
+		toggle_origin_debug()
 		return
 	elif event.is_action_pressed("toggle_voxel_lods"):
 		toggle_voxel_lods()
@@ -960,20 +1297,30 @@ func _unhandled_input(event: InputEvent) -> void:
 				pitch_punch = float(r_act["pitch_punch"])
 			if not str(r_act["badge"]).is_empty():
 				badge_triggered.emit(str(r_act["badge"]))
-	elif event.is_action_pressed("rope_tighten") and rope.active:
-		var r_tight: Dictionary = _rope_ctrl.handle_scroll_tighten(
-			rope, gear, audio, px, py, pz, grounded, dev_active, storm_strength, storm_dir_x, storm_dir_z
-		)
-		if float(r_tight["pitch_punch"]) != 0.0:
-			pitch_punch = float(r_tight["pitch_punch"])
-		var s_drain: float = float(r_tight["stam_drain"])
-		if s_drain > 0.0:
-			left_stamina = maxf(0.0, left_stamina - s_drain)
-			right_stamina = maxf(0.0, right_stamina - s_drain)
-		if not str(r_tight["badge"]).is_empty():
-			badge_triggered.emit(str(r_tight["badge"]))
-	elif event.is_action_pressed("rope_loosen") and rope.active:
-		_rope_ctrl.handle_scroll_loosen(rope, audio, px, py, pz, yaw)
+	elif event.is_action_pressed("rope_tighten"):
+		if in_car and rover != null:
+			var zm: String = rover.adjust_cam_zoom(1.0)
+			if not zm.is_empty():
+				badge_triggered.emit(zm)
+		elif rope.active:
+			var r_tight: Dictionary = _rope_ctrl.handle_scroll_tighten(
+				rope, gear, audio, px, py, pz, grounded, dev_active, storm_strength, storm_dir_x, storm_dir_z
+			)
+			if float(r_tight["pitch_punch"]) != 0.0:
+				pitch_punch = float(r_tight["pitch_punch"])
+			var s_drain: float = float(r_tight["stam_drain"])
+			if s_drain > 0.0:
+				left_stamina = maxf(0.0, left_stamina - s_drain)
+				right_stamina = maxf(0.0, right_stamina - s_drain)
+			if not str(r_tight["badge"]).is_empty():
+				badge_triggered.emit(str(r_tight["badge"]))
+	elif event.is_action_pressed("rope_loosen"):
+		if in_car and rover != null:
+			var zm2: String = rover.adjust_cam_zoom(-1.0)
+			if not zm2.is_empty():
+				badge_triggered.emit(zm2)
+		elif rope.active:
+			_rope_ctrl.handle_scroll_loosen(rope, audio, px, py, pz, yaw)
 	elif event.is_action_pressed("trigger_storm"):
 		toggle_test_storm()
 	elif event.is_action_pressed("toggle_dev"):
@@ -989,10 +1336,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			badge_triggered.emit("Dev Mode: OFF")
 		_sync_dev_light(maxf(0.0, py), world.get_bounds())
 		_emit_hud_immediate()
+	elif event is InputEventKey and _handle_stage_warp_key(event as InputEventKey):
+		return
 	elif dev_active:
+
 		if event.is_action_pressed("toggle_fly"):
+
 			dev_fly = not dev_fly
 			vy = 0.0
+			if dev_fly:
+				in_car_cabin = false
+				_in_car_doorway = false
+				_doorway_t = 0.0
+				standing_on_obstacle = false
+				_cur_eye_height = EYE_HEIGHT
 			left_pick.planted = false
 			right_pick.planted = false
 			_emit_hud_immediate()
@@ -1031,6 +1388,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		_try_plant_pick("right", right_pick, left_pick)
 	elif event.is_action_released("climb_right"):
 		vy = _climb_ctrl.release_pick(right_pick, left_pick, left_stamina, py, vy)
+
+
+func _handle_stage_warp_key(kev: InputEventKey) -> bool:
+	if not kev.pressed or kev.echo:
+		return false
+	if kev.physical_keycode == KEY_6:
+		warp_to_stage(1)
+		return true
+	if kev.physical_keycode == KEY_7:
+		warp_to_stage(2)
+		return true
+	if kev.physical_keycode == KEY_8:
+		warp_to_stage(3)
+		return true
+	if kev.physical_keycode == KEY_9:
+		warp_to_stage(4)
+		return true
+	return false
 
 
 func _step_storm(dt: float, elev: float, b: AscentSettings.StageBounds) -> void:
@@ -1087,9 +1462,9 @@ func _process(delta: float) -> void:
 	if is_active and not settings_open:
 		var key_turn_speed: float = 1.9
 		if Input.is_action_pressed("turn_left"):
-			yaw += key_turn_speed * dt
+			yaw = wrapf(yaw + key_turn_speed * dt, -PI, PI)
 		if Input.is_action_pressed("turn_right"):
-			yaw -= key_turn_speed * dt
+			yaw = wrapf(yaw - key_turn_speed * dt, -PI, PI)
 
 		var move_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
 		var str_dir: float = move_vec.x
@@ -1116,8 +1491,7 @@ func _process(delta: float) -> void:
 		elif health < max_health:
 			health = minf(max_health, health + 8.5 * dt)
 
-		var mouse_decay: float = 2.2 * dt if (in_car and (absf(fwd) > 0.05 or absf(str_dir) > 0.05)) else dt
-		_car_mouse_timer = maxf(0.0, _car_mouse_timer - mouse_decay)
+		_car_mouse_timer = maxf(0.0, _car_mouse_timer - dt)
 
 		var aim_hit: Dictionary = {} if (in_car or (dev_active and dev_fly)) else world.raycast_mountain_surface(camera, px, py, 3.6)
 		var aim_anchor_dict: Dictionary = {} if (in_car or (dev_active and dev_fly)) else world.find_aimed_anchor(camera, px, py, 4.2)
@@ -1130,10 +1504,11 @@ func _process(delta: float) -> void:
 			var sp_ev: String = rover.update_spike_input(dt, Input.is_action_pressed("use_rope"), _car_spike_just_pressed, audio)
 			_car_spike_just_pressed = false
 			if sp_ev == "deployed":
-				badge_triggered.emit("Ground Spikes Snapped Into Terrain (Press R or Space to Release)")
+				badge_triggered.emit("Bumper Ice-Spades Anchored (Press R to Release)" if rover.active_model_idx == VehicleMeshBuilder.MODEL_ARCTIC_EXPEDITION else "Ground Spikes Snapped Into Terrain (Press R to Release)")
 			elif sp_ev == "retracted":
-				badge_triggered.emit("Ground Spikes Popped Free")
+				badge_triggered.emit("Bumper Ice-Spades Retracted" if rover.active_model_idx == VehicleMeshBuilder.MODEL_ARCTIC_EXPEDITION else "Ground Spikes Popped Free")
 
+			var prev_car_yaw: float = rover.car_yaw
 			var night_factor: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
 			rover.step_car(
 				dt, time_sec, fwd, str_dir, Input.is_action_pressed("sprint"),
@@ -1141,9 +1516,9 @@ func _process(delta: float) -> void:
 				storm_strength, storm_dir_x, storm_dir_z, world, audio, night_factor
 			)
 			_car_thrust_pressed = false
-			px = rover.pos.x
-			py = rover.pos.y
-			pz = rover.pos.z
+			px = rover.pos_x
+			py = rover.pos_y
+			pz = rover.pos_z
 			vx = rover.vel.x
 			vy = rover.vel.y
 			vz = rover.vel.z
@@ -1154,15 +1529,17 @@ func _process(delta: float) -> void:
 			left_stamina = minf(max_stamina, left_stamina + 35.0 * dt)
 			right_stamina = minf(max_stamina, right_stamina + 35.0 * dt)
 
-			if _car_mouse_timer <= 0.0:
-				yaw = lerp_angle(yaw, rover.car_yaw, minf(1.0, 4.8 * dt))
+			# POV cockpit camera rotates 1:1 with the vehicle & lets you look freely without snapping back!
+			if rover.cockpit_view:
+				yaw = wrapf(yaw + wrapf(rover.car_yaw - prev_car_yaw, -PI, PI), -PI, PI)
+			elif _car_mouse_timer <= 0.0 and rover.speed_mps > 1.5:
+				yaw = wrapf(lerp_angle(yaw, rover.car_yaw, minf(1.0, 0.75 * dt)), -PI, PI)
 
 			audio.update_wind(elev, storm_phase, storm_timer, storm_strength)
-			var is_cranking: bool = rover.ignition_timer > 0.65
+			var is_cranking: bool = rover.ignition_timer > 1.05
 			var eng_active: bool = not is_cranking
-			var eng_spd: float = lerpf(0.12, 0.55, rover.ignition_timer / 0.65) if (rover.ignition_timer > 0.0 and not is_cranking) else (rover.speed_mps / 18.0)
 			var eng_fwd: float = 0.0 if (rover.ignition_timer > 0.0 or (rover.spikes_deployed and rover.grounded)) else fwd
-			audio.update_car_engine(eng_active, eng_spd, eng_fwd, rover.boost_active, rover.is_thrusting)
+			audio.update_car_engine(eng_active, rover.engine_rpm, eng_fwd, rover.boost_active, rover.is_thrusting, rover.engine_load, rover.cockpit_view, rover.max_speed_ratio, rover.boost_burn, rover.thruster_burn, rover.climb_strain, str_dir, rover.speed_mps)
 		elif dev_active and dev_fly:
 			var fly_speed: float = (45.0 if Input.is_action_pressed("sprint") else 22.0) * speed_mult
 			var cos_p: float = cos(pitch)
@@ -1183,6 +1560,9 @@ func _process(delta: float) -> void:
 			vz = 0.0
 			left_pick.planted = false
 			right_pick.planted = false
+			if rover != null and rover.deployed:
+				var fly_night_f: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
+				rover.step_unoccupied(dt, time_sec, storm_strength, storm_dir_x, storm_dir_z, world, audio, fly_night_f)
 		else:
 			var cur_ground: Dictionary = world.query_ground_at(px, py, pz)
 			var ground_ny: float = float(cur_ground["ny"])
@@ -1194,11 +1574,12 @@ func _process(delta: float) -> void:
 			var any_pick_planted: bool = l_active or r_active
 
 			if not any_pick_planted:
-				current_surface_mat = world.get_surface_material_at(px, py)
+				var p_horiz: float = sqrt(maxf(0.0, 1.0 - ground_ny * ground_ny))
+				current_surface_mat = world.get_surface_material_at(px, py, pz, Vector3(0.0, ground_ny, p_horiz))
 				if grounded and not standing_on_obstacle and world.get_water_depth_at(px, py, pz) > 0.06:
 					current_surface_mat = "water"
 
-			var is_sheltered: bool = false if storm_phase == "calm" else world.check_player_sheltered(px, py, pz, -storm_dir_x, -storm_dir_z)
+			var is_sheltered: bool = in_car_cabin or (false if storm_phase == "calm" else world.check_player_sheltered(px, py, pz, -storm_dir_x, -storm_dir_z))
 			if storm_phase != "calm" and is_sheltered:
 				shelter_text = "SHELTERED IN MOUNTAIN CAVE"
 
@@ -1249,12 +1630,14 @@ func _process(delta: float) -> void:
 			else:
 				_climb_ctrl.reset(py)
 				var sprint: bool = Input.is_action_pressed("sprint") and not is_crouching
-				var standing_on_ice: bool = current_surface_mat == "ice"
-				var snow_factor: float = 0.90 if (current_surface_mat == "snow") else 1.0
-				var wade_factor: float = 0.80 if (current_surface_mat == "water") else 1.0
-				var eff_ny: float = 1.0 if standing_on_obstacle else ground_ny
-				var slope_slow: float = (0.72 + 0.28 * eff_ny) if grounded else 1.0
-				var base_speed: float = (3.2 if is_crouching else (11.4 if sprint else 7.4)) * snow_factor * wade_factor * slope_slow * speed_mult
+				var standing_on_ice: bool = (not in_car_cabin) and (current_surface_mat == "ice")
+				var snow_factor: float = 0.90 if (not in_car_cabin and current_surface_mat == "snow") else 1.0
+				var wade_factor: float = 0.80 if (not in_car_cabin and current_surface_mat == "water") else 1.0
+				var eff_ny: float = 1.0 if (standing_on_obstacle or in_car_cabin) else ground_ny
+				var slope_slow: float = (0.72 + 0.28 * eff_ny) if (grounded and not in_car_cabin) else 1.0
+				var base_speed: float = (2.2 if is_crouching else (9.2 if sprint else 4.2)) * snow_factor * wade_factor * slope_slow * speed_mult
+				if in_car_cabin:
+					base_speed = (1.6 if is_crouching else (3.0 if sprint else 2.3)) * speed_mult
 				if not grounded and rope.active and not rope.loose and rope.tension > 0.85:
 					base_speed = minf(base_speed, 4.2)
 
@@ -1281,9 +1664,17 @@ func _process(delta: float) -> void:
 					target_vz += storm_dir_z * gale_force
 
 				if grounded:
-					var accel: float = 2.4 if standing_on_ice else 18.0
-					vx += (target_vx - vx) * minf(1.0, accel * dt)
-					vz += (target_vz - vz) * minf(1.0, accel * dt)
+					if in_car_cabin:
+						if not has_move_input:
+							vx = move_toward(vx, 0.0, 48.0 * dt)
+							vz = move_toward(vz, 0.0, 48.0 * dt)
+						else:
+							vx += (target_vx - vx) * minf(1.0, 28.0 * dt)
+							vz += (target_vz - vz) * minf(1.0, 28.0 * dt)
+					else:
+						var accel: float = 2.4 if standing_on_ice else 18.0
+						vx += (target_vx - vx) * minf(1.0, accel * dt)
+						vz += (target_vz - vz) * minf(1.0, accel * dt)
 				elif has_move_input or (storm_strength > 0.05 and not is_sheltered):
 					var air_accel: float = 2.8 if (rope.active and not rope.loose and rope.tension > 0.85) else 6.0
 					vx += (target_vx - vx) * minf(1.0, air_accel * dt)
@@ -1343,12 +1734,14 @@ func _process(delta: float) -> void:
 						left_stamina = minf(max_stamina, left_stamina + sg)
 						right_stamina = minf(max_stamina, right_stamina + sg)
 
-			var wall_res: Dictionary = world.resolve_wall_spheres(px, py, pz, vx, vz, PLAYER_RADIUS, MAX_WALK_NY, any_pick_planted)
-			px = float(wall_res["px"])
-			py = float(wall_res["py"])
-			pz = float(wall_res["pz"])
-			vx = float(wall_res["vx"])
-			vz = float(wall_res["vz"])
+			# Skip mountain wall pushout while inside the rover cabin so steep cliffs never eject/knock back the player!
+			if not in_car_cabin:
+				var wall_res: Dictionary = world.resolve_wall_spheres(px, py, pz, vx, vz, PLAYER_RADIUS, MAX_WALK_NY, any_pick_planted)
+				px = float(wall_res["px"])
+				py = float(wall_res["py"])
+				pz = float(wall_res["pz"])
+				vx = float(wall_res["vx"])
+				vz = float(wall_res["vz"])
 
 			var obstacle_support_y: float = -INF
 			for o in world.get_nearby_obstacles(px, py, pz):
@@ -1366,8 +1759,45 @@ func _process(delta: float) -> void:
 						px += (dx_o / dist_o) * overlap
 						pz += (dz_o / dist_o) * overlap
 
+			# Step unoccupied rover physics, momentum, gravity, particles & dome light flicker!
+			var rv_delta := Vector3.ZERO
+			if rover != null and rover.deployed:
+				var foot_night_f: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
+				rv_delta = rover.step_unoccupied(dt, time_sec, storm_strength, storm_dir_x, storm_dir_z, world, audio, foot_night_f)
+
+			# Interactive vehicle exterior/roof/bumper, [E] doors & cabinet, smooth doorway ramps & airtight collision!
+			var was_in_cab: bool = in_car_cabin
+			if was_in_cab and rv_delta.length_squared() > 0.0:
+				px += rv_delta.x
+				py += rv_delta.y
+				pz += rv_delta.z
+			in_car_cabin = false
+			_in_car_doorway = false
+			_doorway_t = 0.0
+			if rover != null and rover.deployed:
+				var rv_radius: float = 0.24 if was_in_cab else PLAYER_RADIUS
+				var rv_res: Dictionary = rover.resolve_player_on_foot_f64(
+					dt, px, py, pz, Vector3(vx, vy, vz),
+					fwd, Input.is_action_pressed("jump"), was_in_cab, rv_radius,
+					false, is_crouching
+				)
+				px = float(rv_res["px"])
+				py = float(rv_res["py"])
+				pz = float(rv_res["pz"])
+				var rvv: Vector3 = rv_res["vel"] as Vector3
+				vx = rvv.x; vy = rvv.y; vz = rvv.z
+				var rv_sup: float = float(rv_res["support_y"])
+				if rv_sup > obstacle_support_y:
+					obstacle_support_y = rv_sup
+				in_car_cabin = bool(rv_res["in_cabin"])
+				_in_car_doorway = bool(rv_res.get("in_doorway", false))
+				_doorway_t = float(rv_res.get("doorway_t", 0.0))
+				var rv_prompt: String = str(rv_res.get("prompt", ""))
+				if not rv_prompt.is_empty():
+					climb_prompt_text = rv_prompt
+
 			var g_hit: Dictionary = world.query_ground_at(px, py, pz)
-			var support_y: float = maxf(float(g_hit["y"]), obstacle_support_y)
+			var support_y: float = obstacle_support_y if ((in_car_cabin or _in_car_doorway) and obstacle_support_y > -INF) else maxf(float(g_hit["y"]), obstacle_support_y)
 			var was_grounded: bool = grounded
 			var landed_obstacle: bool = obstacle_support_y > -INF and obstacle_support_y >= float(g_hit["y"]) - 0.05
 
@@ -1457,6 +1887,7 @@ func _process(delta: float) -> void:
 	if absf(camera.fov - target_fov) > 0.05:
 		camera.fov += (target_fov - camera.fov) * minf(1.0, 6.0 * dt)
 
+	_sync_render_origin()
 	gear.visible = not in_car
 	if not in_car:
 		gear.update_gear(
@@ -1473,17 +1904,19 @@ func _process(delta: float) -> void:
 		if step_vel.length() > 12.0 and step_vel.length() < 650.0:
 			target_lead = step_vel * 0.75
 	_stream_lead = _stream_lead.lerp(target_lead, minf(1.0, 5.0 * dt))
-	var chunk_budget: int = 28 if (dev_active and dev_fly) else (24 if in_car else 16)
+	var chunk_budget: int = 28 if (dev_active and dev_fly) else (7 if in_car else 14)
 	world.update_streaming_chunks(px, py, false, chunk_budget, pz, _stream_lead)
 	_session_save_accum += dt
-	if _session_save_accum >= 2.5:
+	if _session_save_accum >= 5.0:
 		_session_save_accum = 0.0
 		save_session()
 	_sync_camera_transform(dt)
+	_update_origin_debug_hud(dt)
 
 	var atmo_res: Dictionary = atmosphere.update_atmosphere(
 		dt, time_sec, camera, px, py, pz, elev,
-		storm_strength, storm_dir_x, storm_dir_z, world.shared_materials, settings, b
+		storm_strength, storm_dir_x, storm_dir_z, world.shared_materials, settings, b,
+		world.get_origin_vec()
 	)
 
 	var stage_index: int = int(atmo_res["stage_index"])
@@ -1513,22 +1946,60 @@ func _sync_camera_transform(dt: float = 0.016) -> void:
 		_car_fov_delta = float(pose.get("fov_delta", 0.0))
 		return
 
-	var is_crouching: bool = Input.is_action_pressed("crouch") and not (dev_active and dev_fly)
+	var is_flying: bool = dev_active and dev_fly
+	var is_crouching: bool = Input.is_action_pressed("crouch") and not is_flying
 	var crouch_offset: float = -0.45 if is_crouching else 0.0
 	var any_planted: bool = left_pick.planted or right_pick.planted
 	var horiz_v: float = sqrt(vx * vx + vz * vz)
-	var bob_offset: float = sin(bob_phase) * 0.04 if (grounded and not dev_fly and not any_planted and horiz_v > 1.3) else 0.0
+	var bob_offset: float = sin(bob_phase) * 0.04 if (grounded and not is_flying and not in_car_cabin and not _in_car_doorway and not any_planted and horiz_v > 1.3) else 0.0
 
-	var eye_y: float = py + EYE_HEIGHT + crouch_offset + bob_offset
-	var cam_pos := Vector3(px, eye_y, pz)
+	var target_eye: float = EYE_HEIGHT
+	if not is_flying:
+		if in_car_cabin:
+			target_eye = 0.78
+		elif _in_car_doorway:
+			target_eye = lerpf(EYE_HEIGHT, 0.78, clampf(_doorway_t * 1.4, 0.0, 1.0))
+	var eye_rate: float = 18.0 if target_eye < _cur_eye_height else 10.0
+	_cur_eye_height = lerpf(_cur_eye_height, target_eye, minf(1.0, eye_rate * dt))
+	var cam_wx: float = px
+	var cam_wy: float = py + _cur_eye_height + crouch_offset + bob_offset
+	var cam_wz: float = pz
+	if not is_flying and (in_car_cabin or _in_car_doorway) and rover != null and rover.has_interior:
+		var m_int: Dictionary = rover._get_interior_metrics()
+		var ceil_y_int: float = float(m_int["ceil_y"])
+		var util_ceil_y: float = float(m_int.get("util_ceil_y", ceil_y_int))
+		var util_z_start: float = float(m_int.get("util_z_start", 999.0))
+		var b_rv: Basis = rover.basis
+		var lp_cam: Vector3 = b_rv.inverse() * Vector3(cam_wx - rover.pos_x, cam_wy - rover.pos_y, cam_wz - rover.pos_z)
+		var active_ceil: float = util_ceil_y if lp_cam.z > util_z_start else ceil_y_int
+		lp_cam.y = minf(lp_cam.y, active_ceil - 0.24)
+		var cam_off_rv: Vector3 = b_rv * lp_cam
+		cam_wx = rover.pos_x + cam_off_rv.x
+		cam_wy = rover.pos_y + cam_off_rv.y
+		cam_wz = rover.pos_z + cam_off_rv.z
 	if not (dev_active and dev_fly) and world != null and world.voxel_gen != null:
-		var cam_sdf: float = world.voxel_gen.eval_sdf(cam_pos.x, cam_pos.y, cam_pos.z)
+		var cam_sdf: float = world.voxel_gen.eval_sdf(cam_wx, cam_wy, cam_wz)
 		if cam_sdf < 0.34:
-			var cn: Vector3 = world.voxel_gen.eval_normal(cam_pos.x, cam_pos.y, cam_pos.z, 0.4)
-			cam_pos += cn * (0.34 - cam_sdf)
+			var cn: Vector3 = world.voxel_gen.eval_normal(cam_wx, cam_wy, cam_wz, 0.4)
+			var push_d: float = 0.34 - cam_sdf
+			cam_wx += cn.x * push_d
+			cam_wy += cn.y * push_d
+			cam_wz += cn.z * push_d
 
-	camera.position = cam_pos
-	camera.rotation = Vector3(pitch + pitch_punch, yaw, cam_roll)
+	var tgt_cab_roll: float = 0.0
+	var tgt_cab_pitch: float = 0.0
+	if not is_flying and (in_car_cabin or _in_car_doorway) and rover != null:
+		var look_fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+		var look_right := Vector3(cos(yaw), 0.0, -sin(yaw))
+		var up_rv: Vector3 = rover._car_basis.y
+		var cab_blend: float = 1.0 if in_car_cabin else clampf(_doorway_t * 1.4, 0.0, 1.0)
+		tgt_cab_roll = clampf(atan2(up_rv.dot(-look_right), maxf(0.15, up_rv.y)) * 0.85, -0.58, 0.58) * cab_blend
+		tgt_cab_pitch = clampf(atan2(up_rv.dot(-look_fwd), maxf(0.15, up_rv.y)) * 0.65, -0.45, 0.45) * cab_blend
+	_cabin_cam_roll = lerpf(_cabin_cam_roll, tgt_cab_roll, minf(1.0, 10.0 * dt))
+	_cabin_cam_pitch_off = lerpf(_cabin_cam_pitch_off, tgt_cab_pitch, minf(1.0, 10.0 * dt))
+
+	camera.position = world.to_render(cam_wx, cam_wy, cam_wz) if world != null else Vector3(cam_wx, cam_wy, cam_wz)
+	camera.rotation = Vector3(pitch + pitch_punch + _cabin_cam_pitch_off, yaw, cam_roll + _cabin_cam_roll)
 
 
 func _emit_hud_immediate() -> void:
@@ -1563,7 +2034,7 @@ func _emit_hud(
 		action_prog = rope.reel_scroll
 
 	var chunk_pos: Vector2i = world.get_chunk_coords_at(px, py, pz)
-	var car_near: bool = rover != null and rover.deployed and Vector3(px - rover.pos.x, py - rover.pos.y, pz - rover.pos.z).length() <= 9.0
+	var car_near: bool = rover != null and rover.deployed and Vector3(px - rover.pos_x, py - rover.pos_y, pz - rover.pos_z).length() <= 9.0
 	hud_updated.emit({
 		"elevation": maxf(0.0, py),
 		"best_elevation": best_elevation,
@@ -1627,5 +2098,7 @@ func _emit_hud(
 		"car_spike_charge": rover.spike_charge if rover != null else 0.0,
 		"car_igniting": (rover.ignition_timer > 0.0) if rover != null else false,
 		"car_lights": rover.headlights_on if rover != null else false,
+		"vehicle_model": settings.vehicle_model,
+		"rover_texture_enabled": settings.rover_texture_enabled,
 		"car_airborne": (in_car and rover != null and not rover.grounded),
 	})

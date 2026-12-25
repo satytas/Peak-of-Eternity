@@ -60,6 +60,10 @@ g_render_distance={
 "type": "float",
 "value": 850.0
 }
+g_vista_distance={
+"type": "float",
+"value": 5200.0
+}
 g_horizon_fade_start={
 "type": "float",
 "value": 0.56
@@ -131,4 +135,8 @@ g_fog_enabled={
 g_terrain_debug_mode={
 "type": "float",
 "value": 0.0
+}
+g_world_origin={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
 }

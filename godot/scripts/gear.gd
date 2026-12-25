@@ -320,12 +320,16 @@ func _build_ice_pick_mesh(side_sign: float, grip_mat: StandardMaterial3D) -> Nod
 	return grp
 
 
+var _origin_vec: Vector3 = Vector3.ZERO
+
+
 func spawn_pick_chips(pos: Vector3, normal: Vector3, is_ice: bool) -> void:
 	_spark_mat.albedo_color = Color.html("#ccf2ffe6") if is_ice else Color.html("#ffe2b0e6")
+	var r_pos: Vector3 = pos - _origin_vec
 	for _i in 14:
 		var sp: SparkData = _sparks[_spark_cursor % SPARK_COUNT]
 		_spark_cursor += 1
-		sp.pos = pos + normal * 0.06
+		sp.pos = r_pos + normal * 0.06
 		sp.vel = Vector3(
 			normal.x * (1.8 + _rng.randf() * 2.5) + (_rng.randf() - 0.5) * 3.2,
 			normal.y * 2.0 + 1.5 + _rng.randf() * 2.8,
@@ -336,10 +340,11 @@ func spawn_pick_chips(pos: Vector3, normal: Vector3, is_ice: bool) -> void:
 
 func spawn_slide_chips(pos: Vector3, normal: Vector3, is_ice: bool, count: int = 4) -> void:
 	_spark_mat.albedo_color = Color.html("#d8f6ffdc") if is_ice else Color.html("#e2e8f0cc")
+	var r_pos: Vector3 = pos - _origin_vec
 	for _i in count:
 		var sp: SparkData = _sparks[_spark_cursor % SPARK_COUNT]
 		_spark_cursor += 1
-		sp.pos = pos + normal * 0.05 + Vector3((_rng.randf() - 0.5) * 0.14, (_rng.randf() - 0.5) * 0.10, 0.0)
+		sp.pos = r_pos + normal * 0.05 + Vector3((_rng.randf() - 0.5) * 0.14, (_rng.randf() - 0.5) * 0.10, 0.0)
 		sp.vel = Vector3(
 			normal.x * (0.9 + _rng.randf() * 1.4) + (_rng.randf() - 0.5) * 1.6,
 			0.8 + _rng.randf() * 1.6,
@@ -350,6 +355,19 @@ func spawn_slide_chips(pos: Vector3, normal: Vector3, is_ice: bool, count: int =
 
 func reset_rope_chain() -> void:
 	_rope_initialized = false
+
+
+func on_origin_shifted(delta: Vector3) -> void:
+	if delta == Vector3.ZERO:
+		return
+	_origin_vec += delta
+	for i in _rope_nodes.size():
+		_rope_nodes[i] -= delta
+	for i in _rope_prev.size():
+		_rope_prev[i] -= delta
+	for sp in _sparks:
+		if sp.life > 0.0:
+			sp.pos -= delta
 
 
 func update_gear(
@@ -446,14 +464,18 @@ func update_gear(
 		else:
 			mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(0.0, -9999.0, 0.0)))
 
+	if world != null:
+		_origin_vec = world.get_origin_vec()
 	if not rope.active:
 		_rope_initialized = false
 		return
 
 	var ry: float = py + 0.92
-	var base_anchor := Vector3(rope.ax + rope.nx * 0.14, rope.ay + rope.ny * 0.14, rope.az + rope.nz * 0.14)
+	var orig_v: Vector3 = _origin_vec
+	var base_anchor := Vector3(rope.ax + rope.nx * 0.14 - orig_v.x, rope.ay + rope.ny * 0.14 - orig_v.y, rope.az + rope.nz * 0.14 - orig_v.z)
 	var anchor := base_anchor
-	var player_waist := Vector3(px, ry, pz)
+	var player_waist := Vector3(px - orig_v.x, ry - orig_v.y, pz - orig_v.z)
+	var player_waist_w := Vector3(px, ry, pz)
 	var n_dir := Vector3(rope.nx, rope.ny, rope.nz).normalized()
 
 	if rope.loose:
@@ -482,25 +504,25 @@ func update_gear(
 
 		var base_dangle: float = clampf(base_anchor.distance_to(player_waist) * 0.82, 3.6, 8.8)
 		var max_tether: float = lerpf(base_dangle, 0.42, rope.reel_scroll_vis)
-		var to_piton: Vector3 = rope.loose_pos - player_waist
+		var to_piton: Vector3 = rope.loose_pos - player_waist_w
 		var d_loose: float = to_piton.length()
 		if d_loose > max_tether and d_loose > 0.001:
 			var rn: Vector3 = to_piton / d_loose
-			rope.loose_pos = player_waist + rn * max_tether
+			rope.loose_pos = player_waist_w + rn * max_tether
 			var r_vel: float = rope.loose_vel.dot(rn)
 			if r_vel > 0.0:
 				rope.loose_vel -= rn * r_vel * 1.15
 			rope.loose_vel -= rn * (dt * 6.5)
 
-		anchor = rope.loose_pos
-		piton_mesh.position = rope.loose_pos
+		anchor = rope.loose_pos - orig_v
+		piton_mesh.position = rope.loose_pos - orig_v
 		var spd_loose: float = rope.loose_vel.length()
 		var tumble_scale: float = clampf(spd_loose * 0.45, 0.0, 1.0) if on_rock else 1.0
 		piton_mesh.rotate_x(dt * 5.2 * tumble_scale)
 		piton_mesh.rotate_y(dt * 3.4 * tumble_scale)
 	else:
 		# Keep piton mesh 100% locked at anchor surface (zero goofy up/down bobbing) until popped free
-		piton_mesh.position = Vector3(rope.ax, rope.ay, rope.az)
+		piton_mesh.position = Vector3(rope.ax - orig_v.x, rope.ay - orig_v.y, rope.az - orig_v.z)
 
 	var dist: float = anchor.distance_to(player_waist)
 
@@ -571,9 +593,9 @@ func update_gear(
 
 	for i in range(1, ROPE_SEGS):
 		var pt: Vector3 = _rope_nodes[i]
-		var r_sdf: float = world.voxel_gen.eval_sdf(pt.x, pt.y, pt.z)
+		var r_sdf: float = world.voxel_gen.eval_sdf(pt.x + orig_v.x, pt.y + orig_v.y, pt.z + orig_v.z)
 		if r_sdf < 0.08:
-			pt += world.voxel_gen.eval_normal(pt.x, pt.y, pt.z, 0.35) * (0.08 - r_sdf)
+			pt += world.voxel_gen.eval_normal(pt.x + orig_v.x, pt.y + orig_v.y, pt.z + orig_v.z, 0.35) * (0.08 - r_sdf)
 		_rope_nodes[i] = pt
 
 	# Build 3D 4-sided extruded braided rope mesh

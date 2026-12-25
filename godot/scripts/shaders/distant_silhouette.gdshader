@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_back, unshaded;
 
+global uniform vec3 g_world_origin;
+
 uniform vec3 u_cam_pos = vec3(0.0);
 uniform vec2 u_cam_right = vec2(1.0, 0.0);
 uniform vec2 u_cam_fwd = vec2(0.0, -1.0);
@@ -43,9 +45,11 @@ void fragment() {
 	float v_fog_depth = max(0.0, -VERTEX.z);
 
 	// Only render beyond loaded high-res terrain chunks and below the Sea of Clouds
+	float true_wy = v_raw_world_y + g_world_origin.y;
+	float true_cam_y = u_cam_pos.y + g_world_origin.y;
 	float dist_in = smoothstep(u_render_distance * 0.78, u_render_distance * 0.99, v_fog_depth);
-	float below_clouds = 1.0 - smoothstep(u_cloud_top - 220.0, u_cloud_top - 8.0, v_raw_world_y);
-	float cam_below_clouds = smoothstep(u_cloud_top - 35.0, u_cloud_top - 220.0, u_cam_pos.y);
+	float below_clouds = 1.0 - smoothstep(u_cloud_top - 220.0, u_cloud_top - 8.0, true_wy);
+	float cam_below_clouds = smoothstep(u_cloud_top - 35.0, u_cloud_top - 220.0, true_cam_y);
 	float wing_fade = 1.0 - smoothstep(1450.0, 2700.0, abs(v_raw_world_x - u_cam_pos.x));
 
 	vec3 view_dir = normalize(cam_to_frag);

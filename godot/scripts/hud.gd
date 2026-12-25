@@ -8,7 +8,11 @@ signal storm_toggle_requested()
 signal chunk_debug_toggle_requested()
 signal stage_fog_toggle_requested()
 signal car_toggle_requested()
+signal vehicle_model_cycle_requested()
+signal rover_texture_toggle_requested()
 signal terrain_lab_open_requested(open: bool)
+signal stage_warp_requested(stage_num: int)
+
 
 
 class AscentHudCanvas extends Control:
@@ -71,6 +75,7 @@ class AscentHudCanvas extends Control:
 	var car_igniting: bool = false
 	var car_lights: bool = false
 	var car_airborne: bool = false
+
 
 	var font_display: Font
 	var font_mono: Font
@@ -374,8 +379,9 @@ class AscentHudCanvas extends Control:
 		var dash_w: float = 264.0
 		var dash_h: float = 78.0
 		var x0: float = cx - dash_w * 0.5
-		var y0: float = h - 102.0
+		var y0: float = h - 116.0
 		var bg := Rect2(x0, y0, dash_w, dash_h)
+
 		draw_rect(Rect2(bg.position + Vector2(0.0, 2.0), bg.size), Color(0.01, 0.015, 0.025, 0.45))
 		draw_rect(bg, Color(0.055, 0.065, 0.085, 0.76))
 		var border_col: Color = Color.html("#e3a84f") if (car_spiked or car_spike_charge > 0.02 or car_igniting) else (Color.html("#a8d6eb") if car_skim else (Color.html("#8ec4d9") if car_thrusting else (Color.html("#c49356") if (car_turbo or car_surge) else Color(0.85, 0.78, 0.65, 0.32))))
@@ -430,7 +436,8 @@ class AscentHudCanvas extends Control:
 		_draw_text_right(font_mono, thr_rect.end.x, y0 + 50.0, "%d%%" % thr_pct, 9, thr_col)
 		_draw_taper_bar(thr_rect, car_thruster_vis, thr_col, 0.96, false)
 
-		_draw_text_center(font_mono, cx, h - 10.0, "W/S Drive · A/D Steer · Shift: Boost · Space: Float · Hold R: Spikes · Z: Lights", 9, Color(0.94, 0.90, 0.82, 0.84))
+		_draw_text_center(font_mono, cx, h - 10.0, "W/S Drive · A/D Steer · Shift: Boost · Space: Float · R: Spikes · Z: Lights", 9, Color(0.94, 0.90, 0.82, 0.84))
+
 
 
 var _settings: AscentSettings
@@ -475,11 +482,18 @@ var _chunk_debug_btn: Button
 var _stage_fog_btn: Button
 var _car_toggle_btn: Button
 var _start_car_btn: Button
+var _vehicle_model_btn: Button
+var _rover_tex_btn: Button
 var _vsync_btn: Button
 var _ground_tex_btn: Button
+var _silhouette_btn: Button
+var _start_silhouette_btn: Button
+var _lab_silhouette_btn: Button
 var _terrain_studio: TerrainLabStudio
 var _cur_stage_idx: int = 1
+var _stage_warp_btns: Array[Button] = []
 var _slider_bindings: Array[Dictionary] = []
+
 
 var _help_visible: bool = false
 var _banner_timer: float = 0.0
@@ -582,16 +596,25 @@ func on_hud_updated(snap: Dictionary) -> void:
 
 	if is_instance_valid(_keys_hint_lbl):
 		if in_car_val:
-			_keys_hint_lbl.text = "E: Exit · Hold R: Spikes · Shift: Boost · Space: Float · Z: Lights · Tab: Settings"
+			_keys_hint_lbl.text = "E: Stand Up · Scroll: Cockpit · M: Model · R: Spikes · Shift: Boost · Z: Lights"
+
 		elif car_near_val:
-			_keys_hint_lbl.text = "E: Enter Snow Crawler · T: Wind · H: Keys · Tab: Settings"
+			_keys_hint_lbl.text = "E: Doors / Cabinet / Drive at Wheel · X: Spawn Crawler (Creative Mode) · U: Texture · M: Model · Tab: Settings"
 		else:
-			_keys_hint_lbl.text = "E: Summon Snow Crawler · T: Wind · H: Keys · Tab: Settings"
+			_keys_hint_lbl.text = "X: Spawn Crawler (Creative Mode) · U: Texture · M: Model · T: Wind · H: Keys · Tab: Settings"
 
 	if is_instance_valid(_car_toggle_btn):
-		_car_toggle_btn.text = "Exit Crawler (E)" if in_car_val else ("Enter Crawler (E)" if car_near_val else "Drive Crawler (E)")
+		_car_toggle_btn.text = "Stand Up (E)" if in_car_val else ("Summon Crawler (X · Creative)" if car_near_val else "Spawn Crawler (X · Creative)")
 	if is_instance_valid(_start_car_btn):
-		_start_car_btn.text = "Exit Crawler (E)" if in_car_val else ("Drive Crawler (E)" if car_near_val else "Spawn Crawler (E)")
+		_start_car_btn.text = "Stand Up (E)" if in_car_val else ("Summon Crawler (X · Creative)" if car_near_val else "Spawn Crawler (X · Creative)")
+	if snap.has("vehicle_model"):
+		_settings.vehicle_model = clampi(int(snap["vehicle_model"]), 0, 2)
+		if is_instance_valid(_vehicle_model_btn):
+			_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+	if snap.has("rover_texture_enabled"):
+		_settings.rover_texture_enabled = bool(snap["rover_texture_enabled"])
+		if is_instance_valid(_rover_tex_btn):
+			_rover_tex_btn.text = "Rover Texture: ON (PBR) (U)" if _settings.rover_texture_enabled else "Rover Texture: OFF (Flat) (U)"
 
 	_canvas.rope_active = bool(snap.get("rope_active", false))
 	_canvas.rope_loose = bool(snap.get("rope_loose", false))
@@ -630,7 +653,9 @@ func on_hud_updated(snap: Dictionary) -> void:
 
 	var stage_idx: int = int(snap.get("stage_index", 0))
 	_cur_stage_idx = stage_idx
+	_update_stage_button_highlights(stage_idx)
 	var s1_fog: int = int(snap.get("stage1_fog_mode", _settings.stage1_fog_mode))
+
 	var s2_fog: int = int(snap.get("stage2_fog_mode", _settings.stage2_fog_mode))
 	_settings.stage1_fog_mode = s1_fog
 	_settings.stage2_fog_mode = s2_fog
@@ -794,7 +819,7 @@ func _build_ui() -> void:
 	root.add_child(_fps_lbl)
 
 	_keys_hint_lbl = Label.new()
-	_keys_hint_lbl.text = "E: Summon Snow Crawler · T: Wind · K: Chunks · H: Keys · Tab: Settings"
+	_keys_hint_lbl.text = "X: Summon Snow Crawler · T: Wind · H: Keys · Tab: Settings"
 	_keys_hint_lbl.anchor_left = 1.0
 	_keys_hint_lbl.anchor_right = 1.0
 	_keys_hint_lbl.anchor_top = 0.0
@@ -817,6 +842,7 @@ func _build_ui() -> void:
 	_terrain_studio.setup(_ui_theme, _settings)
 	_terrain_studio.apply_requested.connect(func(next_s: AscentSettings) -> void:
 		_settings = next_s.clone()
+		_settings.save_to_disk()
 		_sync_sliders_from_settings()
 		_emit_settings_update()
 	)
@@ -968,13 +994,20 @@ func _make_controls_grid() -> GridContainer:
 
 	var pairs: Array[Array] = [
 		["WASD / Arrows", "Move & Steer (On Foot or Snow Crawler)"],
-		["E", "Deploy / Enter / Exit Snow Crawler"],
+		["X", "Spawn Crawler (Creative Mode)"],
+		["E", "Doors / Cabinet / Drive at Wheel"],
+		["U", "Toggle Rover Texture (PBR Weathered / Flat Low-Poly)"],
+		["Scroll Wheel (In Car)", "Zoom Chase Cam In / Out Into First-Person Cockpit"],
+		["M", "Switch Crawler Model (Original / Expedition 6x6 / Fusion 4x4)"],
+		["6 / 7 / 8 / 9", "Warp to Stage 1 / 2 / 3 / 4 (Anytime, On Foot or Driving)"],
 		["Space", "Jump (Foot) · Cold-Gas Float (In Crawler)"],
+
+
 		["Shift", "Sprint (Foot) · Boost / Hover-Skim with Space (In Crawler)"],
 		["C", "Crouch (On Foot)"],
 		["Q or 1", "Draw / Sheathe Ice Picks"],
 		["LMB / RMB", "Left / Right Pick (Look to Steer Climb)"],
-		["R", "Drive/Yank Piton (Foot) · Hold R / Tap Release Ground Spikes (In Crawler)"],
+		["R", "Drive/Yank Piton (Foot) · Hold R / Tap R Release Ice-Spades (In Crawler)"],
 		["Z", "Toggle Wide Crawler Headlights (In Crawler)"],
 		["Mouse Wheel", "Scroll Down: Tighten Belay / Reel In · Scroll Up: Slack / Push Out"],
 		["T", "Toggle Test Wind Storm (Any Altitude)"],
@@ -1057,7 +1090,10 @@ func _build_start_overlay(root: Control) -> void:
 	vb.add_child(controls_box)
 	controls_box.add_child(_make_controls_grid())
 
+	vb.add_child(_make_stage_warp_row())
+
 	var btn_row := HBoxContainer.new()
+
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	btn_row.add_theme_constant_override("separation", 10)
 	vb.add_child(btn_row)
@@ -1071,7 +1107,7 @@ func _build_start_overlay(root: Control) -> void:
 	btn_row.add_child(_play_btn)
 
 	_start_car_btn = Button.new()
-	_start_car_btn.text = "Spawn Crawler (E)"
+	_start_car_btn.text = "Spawn Crawler (X · Creative)"
 	_start_car_btn.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#2b3640"), Color.html("#ea6f28"), 3, 14, 9))
 	_start_car_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#374552"), Color.html("#ff964d"), 3, 14, 9))
 	_start_car_btn.pressed.connect(func() -> void: car_toggle_requested.emit())
@@ -1081,6 +1117,17 @@ func _build_start_overlay(root: Control) -> void:
 	tune_btn.text = "Settings (Tab)"
 	tune_btn.pressed.connect(func() -> void: settings_open_requested.emit(true))
 	btn_row.add_child(tune_btn)
+
+	_start_silhouette_btn = Button.new()
+	_start_silhouette_btn.text = "Silhouettes: ON"
+	_start_silhouette_btn.tooltip_text = "Toggle distant mountain silhouettes on or off"
+	_start_silhouette_btn.pressed.connect(func() -> void:
+		_settings.show_distant_silhouette = not _settings.show_distant_silhouette
+		_settings.save_to_disk()
+		_sync_sliders_from_settings()
+		_emit_settings_update()
+	)
+	btn_row.add_child(_start_silhouette_btn)
 
 	if not Engine.is_embedded_in_editor():
 		var quit_btn := Button.new()
@@ -1137,7 +1184,15 @@ func _build_settings_panel(root: Control) -> void:
 	_render_page = _make_tab_scroll(tabs, "General")
 	_terrain_page = _make_tab_scroll(tabs, "Terrain Lab")
 
+	var stg_hdr := Label.new()
+	stg_hdr.text = "JUMP TO STAGE (OR KEYS 6–9)"
+	stg_hdr.add_theme_font_size_override("font_size", 11)
+	stg_hdr.add_theme_color_override("font_color", Color.html("#d4aa6a"))
+	_render_page.add_child(stg_hdr)
+	_render_page.add_child(_make_stage_warp_row())
+
 	var test_row := HBoxContainer.new()
+
 	test_row.add_theme_constant_override("separation", 6)
 	_render_page.add_child(test_row)
 
@@ -1193,6 +1248,29 @@ func _build_settings_panel(root: Control) -> void:
 	)
 	_render_page.add_child(_ground_tex_btn)
 
+	_silhouette_btn = Button.new()
+	_silhouette_btn.text = "Mountain Silhouette: ON"
+	_silhouette_btn.pressed.connect(func() -> void:
+		_settings.show_distant_silhouette = not _settings.show_distant_silhouette
+		_sync_sliders_from_settings()
+		_emit_settings_update()
+	)
+	_render_page.add_child(_silhouette_btn)
+
+	_vehicle_model_btn = Button.new()
+	_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+	_vehicle_model_btn.pressed.connect(func() -> void:
+		vehicle_model_cycle_requested.emit()
+	)
+	_render_page.add_child(_vehicle_model_btn)
+
+	_rover_tex_btn = Button.new()
+	_rover_tex_btn.text = "Rover Texture: ON (PBR) (U)" if _settings.rover_texture_enabled else "Rover Texture: OFF (Flat) (U)"
+	_rover_tex_btn.pressed.connect(func() -> void:
+		rover_texture_toggle_requested.emit()
+	)
+	_render_page.add_child(_rover_tex_btn)
+
 	# --- Terrain Lab Tab (Native C++ 3D Smooth Voxel Mountain) ---
 	var open_studio_btn := Button.new()
 	open_studio_btn.text = "Open 3D Terrain Lab Studio (Isolated Orbit View)"
@@ -1200,6 +1278,17 @@ func _build_settings_panel(root: Control) -> void:
 	open_studio_btn.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#9c6d33"), Color.html("#edc788"), 3, 14, 9))
 	open_studio_btn.pressed.connect(open_terrain_studio)
 	_terrain_page.add_child(open_studio_btn)
+
+	_lab_silhouette_btn = Button.new()
+	_lab_silhouette_btn.text = "Mountain Silhouettes: ON"
+	_lab_silhouette_btn.tooltip_text = "Toggle distant mountain silhouettes on or off"
+	_lab_silhouette_btn.pressed.connect(func() -> void:
+		_settings.show_distant_silhouette = not _settings.show_distant_silhouette
+		_settings.save_to_disk()
+		_sync_sliders_from_settings()
+		_emit_settings_update()
+	)
+	_terrain_page.add_child(_lab_silhouette_btn)
 
 	var lab_note := Label.new()
 	lab_note.text = "Quick Terrain Tweaks (or open the 3D Studio above for isolated Stage I–IV slices, noise/hill/path/canyon tuning, and Walkability Slope Map)."
@@ -1238,7 +1327,40 @@ func _build_settings_panel(root: Control) -> void:
 	footer.add_child(_reset_btn)
 
 
+func _make_stage_warp_row() -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var labels: Array[String] = ["Stage 1 (6)", "Stage 2 (7)", "Stage 3 (8)", "Stage 4 (9)"]
+	for si in 4:
+		var stage_num: int = si + 1
+		var b := Button.new()
+		b.text = labels[si]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_font_size_override("font_size", 11)
+		b.set_meta("stage_num", stage_num)
+		b.pressed.connect(stage_warp_requested.emit.bind(stage_num))
+		row.add_child(b)
+		_stage_warp_btns.append(b)
+	_update_stage_button_highlights(_cur_stage_idx)
+	return row
+
+
+func _update_stage_button_highlights(stage_idx: int) -> void:
+	for b in _stage_warp_btns:
+		if not is_instance_valid(b):
+			continue
+		var s_num: int = int(b.get_meta("stage_num", 1))
+		var is_cur: bool = (s_num - 1 == stage_idx)
+		if is_cur:
+			b.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#5e431f"), Color.html("#e3a84f"), 3, 8, 6))
+			b.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#735327"), Color.html("#f4c978"), 3, 8, 6))
+		else:
+			b.add_theme_stylebox_override("normal", _make_flat_box(Color.html("#21242b"), Color.html("#695b45"), 3, 8, 6))
+			b.add_theme_stylebox_override("hover", _make_flat_box(Color.html("#2e323c"), Color.html("#c49a58"), 3, 8, 6))
+
+
 func _add_preset_btn(row: HBoxContainer, label_text: String, cb: Callable) -> void:
+
 	var b := Button.new()
 	b.text = label_text
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1301,6 +1423,7 @@ func _add_slider(
 	top.add_child(val_lbl)
 
 	var slider := HSlider.new()
+	slider.scrollable = false
 	slider.min_value = min_v
 	slider.max_value = max_v
 	slider.step = step_v
@@ -1349,6 +1472,16 @@ func _sync_sliders_from_settings() -> void:
 		_vsync_btn.text = "VSync: ON (Monitor Cap)" if _settings.vsync_enabled else "VSync: OFF (Uncapped)"
 	if is_instance_valid(_ground_tex_btn):
 		_ground_tex_btn.text = "Ground Texture: ON" if _settings.terrain_texture_enabled else "Ground Texture: OFF (Flat)"
+	if is_instance_valid(_silhouette_btn):
+		_silhouette_btn.text = "Mountain Silhouette: ON" if _settings.show_distant_silhouette else "Mountain Silhouette: OFF"
+	if is_instance_valid(_start_silhouette_btn):
+		_start_silhouette_btn.text = "Silhouettes: ON" if _settings.show_distant_silhouette else "Silhouettes: OFF"
+	if is_instance_valid(_lab_silhouette_btn):
+		_lab_silhouette_btn.text = "Mountain Silhouettes: ON" if _settings.show_distant_silhouette else "Mountain Silhouettes: OFF"
+	if is_instance_valid(_vehicle_model_btn):
+		_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+	if is_instance_valid(_rover_tex_btn):
+		_rover_tex_btn.text = "Rover Texture: ON (PBR) (U)" if _settings.rover_texture_enabled else "Rover Texture: OFF (Flat) (U)"
 	_reset_btn.disabled = not _settings.is_modified()
 
 

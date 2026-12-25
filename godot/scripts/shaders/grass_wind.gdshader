@@ -31,6 +31,11 @@ uniform float u_above_cloud_fog = 0.0;
 uniform float u_night_mix = 0.0;
 uniform float u_storm_strength = 0.0;
 
+global uniform vec3 g_world_origin;
+global uniform vec3 g_rover_pos;
+global uniform vec3 g_rover_right;
+global uniform vec3 g_rover_fwd;
+
 varying vec3 v_raw_world_pos;
 varying float v_spot_gold;
 varying float v_spot_lime;
@@ -59,12 +64,19 @@ void vertex() {
 	vec3 inst_origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 	float cam_d = length(inst_origin - u_cam_pos);
 	float dist_shrink = 1.0 - smoothstep(155.0, 255.0, cam_d);
+	vec3 drv = inst_origin - g_rover_pos;
+	float rx = abs(dot(drv, g_rover_right));
+	float rz = abs(dot(drv, g_rover_fwd));
+	float ry = drv.y;
+	float in_rv = (1.0 - smoothstep(1.75, 2.15, rx)) * (1.0 - smoothstep(3.45, 3.95, rz)) * step(-1.2, ry) * step(ry, 2.8);
+	dist_shrink *= (1.0 - in_rv);
 	float mid_full = 1.0 + smoothstep(48.0, 155.0, cam_d) * 0.34 * dist_shrink;
 
 	float h_w = clamp(UV.y, 0.0, 1.0);
 	float gust = u_wind_strength + u_storm_strength * 0.65;
-	float wave = sin(TIME * (2.05 + u_storm_strength * 2.3) + inst_origin.x * 0.22 + inst_origin.z * 0.18);
-	float ripple = cos(TIME * 3.2 + inst_origin.x * 0.68 - inst_origin.z * 0.52);
+	vec3 wave_p = inst_origin + g_world_origin;
+	float wave = sin(TIME * (2.05 + u_storm_strength * 2.3) + wave_p.x * 0.22 + wave_p.z * 0.18);
+	float ripple = cos(TIME * 3.2 + wave_p.x * 0.68 - wave_p.z * 0.52);
 
 	VERTEX.x *= dist_shrink * mid_full;
 	VERTEX.z *= dist_shrink * mid_full;
@@ -75,10 +87,10 @@ void vertex() {
 
 	v_raw_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	// Broad sweeping Cold Northern Alpine meadow zones (blends invisibly with textured alpine turf ground!)
-	v_spot_gold = smoothstep(0.42, 0.80, fog_noise2d(inst_origin.xz * 0.014 + vec2(4.2, -7.1)));
-	v_spot_lime = smoothstep(0.32, 0.74, fog_noise2d(inst_origin.xz * 0.018 + vec2(-9.5, 3.8)));
-	v_spot_russet = smoothstep(0.56, 0.86, fog_noise2d(inst_origin.xz * 0.022 + vec2(11.3, 12.6)));
-	v_spot_sage = smoothstep(0.30, 0.74, fog_noise2d(inst_origin.xz * 0.015 + vec2(-2.1, -13.4)));
+	v_spot_gold = smoothstep(0.42, 0.80, fog_noise2d(wave_p.xz * 0.014 + vec2(4.2, -7.1)));
+	v_spot_lime = smoothstep(0.32, 0.74, fog_noise2d(wave_p.xz * 0.018 + vec2(-9.5, 3.8)));
+	v_spot_russet = smoothstep(0.56, 0.86, fog_noise2d(wave_p.xz * 0.022 + vec2(11.3, 12.6)));
+	v_spot_sage = smoothstep(0.30, 0.74, fog_noise2d(wave_p.xz * 0.015 + vec2(-2.1, -13.4)));
 	v_blade_var = UV.x;
 }
 
@@ -121,8 +133,9 @@ void fragment() {
 	float eff_depth = cam_dist * (1.0 + side_boost * 1.05);
 	float base_fog = 1.0 - exp(-u_fog_density * u_fog_density * eff_depth * eff_depth);
 
-	float wisp_a = fog_noise2d(v_raw_world_pos.xz * 0.0085 + vec2(TIME * 0.028, -TIME * 0.014));
-	float wisp_b = fog_noise2d(vec2(v_raw_world_pos.x * 0.018 - TIME * 0.036, v_raw_world_pos.y * 0.022 + v_raw_world_pos.z * 0.011));
+	vec3 true_wp = v_raw_world_pos + g_world_origin;
+	float wisp_a = fog_noise2d(true_wp.xz * 0.0085 + vec2(TIME * 0.028, -TIME * 0.014));
+	float wisp_b = fog_noise2d(vec2(true_wp.x * 0.018 - TIME * 0.036, true_wp.y * 0.022 + true_wp.z * 0.011));
 	float mist_tex = wisp_a * 0.62 + wisp_b * 0.38;
 
 	float approach_w = clamp(u_approach_fog, 0.0, 1.0);
@@ -136,7 +149,7 @@ void fragment() {
 	float ramp_raw = smoothstep(fog_start_dist, fog_end_dist, cam_dist + side_boost * 85.0);
 	float horizon_fog = pow(ramp_raw, 1.35) * clamp(u_fog_enabled, 0.0, 1.0);
 
-	float below_cloud_veil = u_above_cloud_fog * (1.0 - smoothstep(u_cloud_top - 65.0, u_cloud_top - 4.0, v_raw_world_pos.y));
+	float below_cloud_veil = u_above_cloud_fog * (1.0 - smoothstep(u_cloud_top - 65.0, u_cloud_top - 4.0, true_wp.y));
 	float final_fog = clamp(max(max(base_fog, horizon_fog), below_cloud_veil), 0.0, 1.0);
 
 	vec3 view_dir = normalize(cam_to_frag);
