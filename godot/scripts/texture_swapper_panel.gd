@@ -32,6 +32,8 @@ var _cache_list: ItemList
 var _status_lbl: Label
 var _tex_toggle_btn: Button
 var _poly_toggle_btn: Button
+var _rand_toggle_btn: Button
+var _randomize_on: bool = false
 var _http: HTTPRequest
 
 var _is_open: bool = false
@@ -88,22 +90,48 @@ func toggle_panel() -> void:
 	set_panel_open(not _is_open)
 
 
+func _make_btn_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(3)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 5
+	return sb
+
+
+func _style_btn(btn: Button, active: bool = false) -> void:
+	if active:
+		btn.add_theme_stylebox_override("normal", _make_btn_style(Color.html("#5e431f"), Color.html("#e3a84f")))
+		btn.add_theme_stylebox_override("hover", _make_btn_style(Color.html("#735327"), Color.html("#f4c978")))
+	else:
+		btn.add_theme_stylebox_override("normal", _make_btn_style(Color.html("#21242b"), Color.html("#695b45")))
+		btn.add_theme_stylebox_override("hover", _make_btn_style(Color.html("#2e323c"), Color.html("#c49a58")))
+	btn.add_theme_stylebox_override("pressed", _make_btn_style(Color.html("#4a361a"), Color.html("#e3a84f")))
+	btn.add_theme_color_override("font_color", Color.html("#f0e9db"))
+
+
 func _build_ui() -> void:
 	_panel = PanelContainer.new()
+	_panel.clip_contents = true
 	_panel.anchor_left = 1.0
 	_panel.anchor_right = 1.0
 	_panel.anchor_top = 0.0
 	_panel.anchor_bottom = 1.0
-	_panel.offset_left = -380.0
-	_panel.offset_right = -14.0
-	_panel.offset_top = 56.0
-	_panel.offset_bottom = -56.0
+	_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_panel.offset_left = -364.0
+	_panel.offset_right = -16.0
+	_panel.offset_top = 58.0
+	_panel.offset_bottom = -58.0
 
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.07, 0.10, 0.90)
-	sb.border_color = Color(0.32, 0.42, 0.56, 0.85)
+	sb.bg_color = Color.html("#15171bf2")
+	sb.border_color = Color.html("#8c734e")
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(8)
+	sb.set_corner_radius_all(4)
 	sb.content_margin_left = 14
 	sb.content_margin_right = 14
 	sb.content_margin_top = 12
@@ -112,30 +140,43 @@ func _build_ui() -> void:
 	add_child(_panel)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 7)
 	_panel.add_child(vb)
 
 	# Header
 	var hdr := HBoxContainer.new()
+	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(hdr)
 	var title := Label.new()
-	title.text = "LIVE TEXTURE SWAPPER (F4)"
+	title.text = "Texture Lab (F4)"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 15)
-	title.add_theme_color_override("font_color", Color(0.95, 0.84, 0.52))
+	title.add_theme_color_override("font_color", Color.html("#d4aa6a"))
 	hdr.add_child(title)
 	var close_btn := Button.new()
-	close_btn.text = "X"
-	close_btn.custom_minimum_size = Vector2(28, 26)
+	close_btn.text = "Close"
+	close_btn.add_theme_font_size_override("font_size", 11)
+	_style_btn(close_btn, false)
 	close_btn.pressed.connect(func() -> void: set_panel_open(false))
 	hdr.add_child(close_btn)
 
+	var hint_lbl := Label.new()
+	hint_lbl.text = "Hold Left-Click outside to look · F4 / Esc to close"
+	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_lbl.add_theme_font_size_override("font_size", 11)
+	hint_lbl.add_theme_color_override("font_color", Color.html("#9c9587"))
+	vb.add_child(hint_lbl)
+
 	# Quick shader toggles
 	var tog_row := HBoxContainer.new()
+	tog_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tog_row.add_theme_constant_override("separation", 6)
 	vb.add_child(tog_row)
 	_tex_toggle_btn = Button.new()
 	_tex_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tex_toggle_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(_tex_toggle_btn, false)
 	_tex_toggle_btn.pressed.connect(func() -> void:
 		if _player != null:
 			_player.toggle_rover_texture()
@@ -145,6 +186,8 @@ func _build_ui() -> void:
 
 	_poly_toggle_btn = Button.new()
 	_poly_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_poly_toggle_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(_poly_toggle_btn, false)
 	_poly_toggle_btn.pressed.connect(func() -> void:
 		if _player != null:
 			_player.toggle_poly_faces()
@@ -152,15 +195,34 @@ func _build_ui() -> void:
 	)
 	tog_row.add_child(_poly_toggle_btn)
 
-	vb.add_child(HSeparator.new())
+	_rand_toggle_btn = Button.new()
+	_rand_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rand_toggle_btn.add_theme_font_size_override("font_size", 12)
+	_rand_toggle_btn.text = "Randomize Tiling: OFF"
+	_rand_toggle_btn.tooltip_text = "Breaks up straight grid tiling lines on terrain and rocks using rotated blending."
+	_style_btn(_rand_toggle_btn, false)
+	_rand_toggle_btn.pressed.connect(_on_randomize_toggled)
+	vb.add_child(_rand_toggle_btn)
+
+	var sep1 := HSeparator.new()
+	var sep_sb := StyleBoxLine.new()
+	sep_sb.color = Color.html("#423c32")
+	sep_sb.thickness = 1
+	sep1.add_theme_stylebox_override("separator", sep_sb)
+	vb.add_child(sep1)
 
 	# Slot selector
 	var slot_lbl := Label.new()
-	slot_lbl.text = "1. Surface Slot"
-	slot_lbl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
+	slot_lbl.text = "Surface Slot"
+	slot_lbl.add_theme_font_size_override("font_size", 12)
+	slot_lbl.add_theme_color_override("font_color", Color.html("#efe8da"))
 	vb.add_child(slot_lbl)
 
 	_slot_opt = OptionButton.new()
+	_slot_opt.fit_to_longest_item = false
+	_slot_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_slot_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slot_opt.add_theme_font_size_override("font_size", 12)
 	for s in SLOTS:
 		_slot_opt.add_item(str(s["label"]))
 	_slot_opt.item_selected.connect(func(_idx: int) -> void: _refresh_presets())
@@ -168,11 +230,16 @@ func _build_ui() -> void:
 
 	# Quick curated presets
 	var pre_lbl := Label.new()
-	pre_lbl.text = "2. Quick Preset (FreeStylized / ambientCG)"
-	pre_lbl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
+	pre_lbl.text = "Preset (FreeStylized / ambientCG)"
+	pre_lbl.add_theme_font_size_override("font_size", 12)
+	pre_lbl.add_theme_color_override("font_color", Color.html("#efe8da"))
 	vb.add_child(pre_lbl)
 
 	_preset_opt = OptionButton.new()
+	_preset_opt.fit_to_longest_item = false
+	_preset_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_preset_opt.add_theme_font_size_override("font_size", 12)
 	_preset_opt.item_selected.connect(func(idx: int) -> void:
 		if idx >= 0:
 			_input_edit.text = _preset_opt.get_item_text(idx)
@@ -181,73 +248,105 @@ func _build_ui() -> void:
 
 	# URL / ID input
 	var url_lbl := Label.new()
-	url_lbl.text = "3. Or Paste URL / Slug (freestylized or ambientCG)"
-	url_lbl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
+	url_lbl.text = "URL or Texture Slug"
+	url_lbl.add_theme_font_size_override("font_size", 12)
+	url_lbl.add_theme_color_override("font_color", Color.html("#efe8da"))
 	vb.add_child(url_lbl)
 
 	_input_edit = LineEdit.new()
-	_input_edit.placeholder_text = "e.g. cliff_rocks_06 or https://freestylized.com/material/..."
+	_input_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_input_edit.add_theme_font_size_override("font_size", 12)
+	_input_edit.placeholder_text = "cliff_rocks_08 or freestylized/ambientCG URL"
 	_input_edit.text_submitted.connect(func(_t: String) -> void: _on_download_apply_pressed())
 	vb.add_child(_input_edit)
 
 	# Action buttons
 	var act_row := HBoxContainer.new()
+	act_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	act_row.add_theme_constant_override("separation", 6)
 	vb.add_child(act_row)
 
 	_dl_btn = Button.new()
 	_dl_btn.text = "Download & Apply"
 	_dl_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dl_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(_dl_btn, true)
 	_dl_btn.pressed.connect(_on_download_apply_pressed)
 	act_row.add_child(_dl_btn)
 
 	_reset_btn = Button.new()
 	_reset_btn.text = "Reset"
+	_reset_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(_reset_btn, false)
 	_reset_btn.pressed.connect(_on_reset_slot_pressed)
 	act_row.add_child(_reset_btn)
 
 	# Status label
 	_status_lbl = Label.new()
+	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_lbl.text = "Pick a preset or paste any freestylized.com / ambientCG link."
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_lbl.add_theme_font_size_override("font_size", 12)
-	_status_lbl.add_theme_color_override("font_color", Color(0.72, 0.88, 0.78))
+	_status_lbl.add_theme_font_size_override("font_size", 11)
+	_status_lbl.add_theme_color_override("font_color", Color.html("#b8c9a8"))
 	vb.add_child(_status_lbl)
 
-	vb.add_child(HSeparator.new())
+	var sep2 := HSeparator.new()
+	sep2.add_theme_stylebox_override("separator", sep_sb)
+	vb.add_child(sep2)
 
 	# Cached quick-switch library
 	var cache_hdr := HBoxContainer.new()
+	cache_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(cache_hdr)
 	var cache_lbl := Label.new()
-	cache_lbl.text = "Downloaded Cache (Click to Instant-Swap)"
+	cache_lbl.text = "Saved Textures (Click to Swap)"
 	cache_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cache_lbl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
+	cache_lbl.add_theme_font_size_override("font_size", 12)
+	cache_lbl.add_theme_color_override("font_color", Color.html("#efe8da"))
 	cache_hdr.add_child(cache_lbl)
 	var open_dir_btn := Button.new()
 	open_dir_btn.text = "Folder"
+	open_dir_btn.add_theme_font_size_override("font_size", 11)
+	_style_btn(open_dir_btn, false)
 	open_dir_btn.pressed.connect(func() -> void: OS.shell_open(ProjectSettings.globalize_path(CACHE_DIR)))
 	cache_hdr.add_child(open_dir_btn)
 
 	_cache_list = ItemList.new()
+	_cache_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_cache_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_cache_list.add_theme_font_size_override("font_size", 12)
+	_cache_list.add_theme_stylebox_override("panel", _make_btn_style(Color.html("#101215"), Color.html("#4a4033")))
 	_cache_list.item_selected.connect(_on_cache_item_selected)
 	vb.add_child(_cache_list)
 
 	# Save permanent default button
 	_save_btn = Button.new()
-	_save_btn.text = "Save Current Slot as Game Default"
+	_save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_btn.text = "Save Slot as Game Default"
+	_save_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(_save_btn, false)
 	_save_btn.pressed.connect(_on_save_default_pressed)
 	vb.add_child(_save_btn)
 
 
+func _on_randomize_toggled() -> void:
+	_randomize_on = not _randomize_on
+	RenderingServer.global_shader_parameter_set("g_tex_randomize", 1.0 if _randomize_on else 0.0)
+	_refresh_toggle_labels()
+	_set_status("Texture tiling randomization: %s" % ("ON (grid broken up)" if _randomize_on else "OFF (standard grid)"), false)
+
+
 func _refresh_toggle_labels() -> void:
-	if _player == null or _player.settings == null:
-		return
-	var tex_on: bool = _player.settings.terrain_texture_enabled
-	var poly_on: bool = _player.settings.poly_faceting > 0.05
-	_tex_toggle_btn.text = "Textures: ON (U)" if tex_on else "Textures: OFF (U)"
-	_poly_toggle_btn.text = "Poly Faces: ON (P)" if poly_on else "Poly Faces: OFF (P)"
+	if _player != null and _player.settings != null:
+		var tex_on: bool = _player.settings.terrain_texture_enabled
+		var poly_on: bool = _player.settings.poly_faceting > 0.05
+		_tex_toggle_btn.text = "Textures: ON (U)" if tex_on else "Textures: OFF (U)"
+		_poly_toggle_btn.text = "Poly Faces: ON (P)" if poly_on else "Poly Faces: OFF (P)"
+		_style_btn(_tex_toggle_btn, tex_on)
+		_style_btn(_poly_toggle_btn, poly_on)
+	if is_instance_valid(_rand_toggle_btn):
+		_rand_toggle_btn.text = "Randomize Tiling: ON" if _randomize_on else "Randomize Tiling: OFF"
+		_style_btn(_rand_toggle_btn, _randomize_on)
 
 
 func _current_slot_id() -> String:

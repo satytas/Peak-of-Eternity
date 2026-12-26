@@ -45,6 +45,7 @@ global uniform float g_stage3_y;
 global uniform float g_stage4_y;
 global uniform float g_terrain_tex_enabled;
 global uniform float g_poly_faceting;
+global uniform float g_tex_randomize;
 global uniform float g_terrain_debug_mode;
 
 uniform sampler2D u_detail_tex : filter_linear_mipmap, repeat_enable;
@@ -203,10 +204,83 @@ vec2 stage1_trail_metrics(vec3 wp, float stage2_y) {
 	return vec2(trail_w, rut_band);
 }
 
+vec2 stoch_hash22(vec2 p) {
+	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+	return fract(sin(p) * 43758.5453123);
+}
+
+vec3 sample_pbr_col(sampler2D tex, vec2 uv) {
+	vec2 dx = dFdx(uv);
+	vec2 dy = dFdy(uv);
+	if (g_tex_randomize < 0.5) {
+		return textureGrad(tex, uv, dx, dy).rgb;
+	}
+	vec2 cuv = uv * 0.65;
+	vec2 i = floor(cuv);
+	vec2 f = fract(cuv);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	float w00 = (1.0 - u.x) * (1.0 - u.y);
+	float w10 = u.x * (1.0 - u.y);
+	float w01 = (1.0 - u.x) * u.y;
+	float w11 = u.x * u.y;
+	w00 *= w00; w10 *= w10; w01 *= w01; w11 *= w11;
+	float wsum = w00 + w10 + w01 + w11;
+	vec3 acc = vec3(0.0);
+	for (int oy = 0; oy <= 1; oy++) {
+		for (int ox = 0; ox <= 1; ox++) {
+			vec2 cell = i + vec2(float(ox), float(oy));
+			vec2 rnd = stoch_hash22(cell);
+			float ang = rnd.x * 6.2831853;
+			float ca = cos(ang);
+			float sa = sin(ang);
+			mat2 rm = mat2(vec2(ca, -sa), vec2(sa, ca));
+			vec2 uv_r = rm * uv + rnd * 3.7;
+			float w = (ox == 0) ? ((oy == 0) ? w00 : w01) : ((oy == 0) ? w10 : w11);
+			acc += textureGrad(tex, uv_r, rm * dx, rm * dy).rgb * w;
+		}
+	}
+	return acc / wsum;
+}
+
+vec2 sample_pbr_nrm(sampler2D tex, vec2 uv) {
+	vec2 dx = dFdx(uv);
+	vec2 dy = dFdy(uv);
+	if (g_tex_randomize < 0.5) {
+		return textureGrad(tex, uv, dx, dy).rg * 2.0 - 1.0;
+	}
+	vec2 cuv = uv * 0.65;
+	vec2 i = floor(cuv);
+	vec2 f = fract(cuv);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	float w00 = (1.0 - u.x) * (1.0 - u.y);
+	float w10 = u.x * (1.0 - u.y);
+	float w01 = (1.0 - u.x) * u.y;
+	float w11 = u.x * u.y;
+	w00 *= w00; w10 *= w10; w01 *= w01; w11 *= w11;
+	float wsum = w00 + w10 + w01 + w11;
+	vec2 acc = vec2(0.0);
+	for (int oy = 0; oy <= 1; oy++) {
+		for (int ox = 0; ox <= 1; ox++) {
+			vec2 cell = i + vec2(float(ox), float(oy));
+			vec2 rnd = stoch_hash22(cell);
+			float ang = rnd.x * 6.2831853;
+			float ca = cos(ang);
+			float sa = sin(ang);
+			mat2 rm = mat2(vec2(ca, -sa), vec2(sa, ca));
+			mat2 inv_rm = mat2(vec2(ca, sa), vec2(-sa, ca));
+			vec2 uv_r = rm * uv + rnd * 3.7;
+			vec2 n_s = textureGrad(tex, uv_r, rm * dx, rm * dy).rg * 2.0 - 1.0;
+			float w = (ox == 0) ? ((oy == 0) ? w00 : w01) : ((oy == 0) ? w10 : w11);
+			acc += (inv_rm * n_s) * w;
+		}
+	}
+	return acc / wsum;
+}
+
 vec3 triplanar_col(sampler2D tex, vec3 p, vec3 bw, float sc) {
-	return texture(tex, p.zy * sc).rgb * bw.x
-		+ texture(tex, p.xz * sc).rgb * bw.y
-		+ texture(tex, p.xy * sc).rgb * bw.z;
+	return sample_pbr_col(tex, p.zy * sc) * bw.x
+		+ sample_pbr_col(tex, p.xz * sc) * bw.y
+		+ sample_pbr_col(tex, p.xy * sc) * bw.z;
 }
 
 vec3 triplanar_col_dual(sampler2D tex, vec3 p, vec3 bw, float sc_near, float macro_t) {
@@ -226,9 +300,9 @@ vec3 pbr_value_mod(vec3 c_tex, float neutral_luma, float contrast, float hue_kee
 }
 
 vec3 triplanar_nrm_pert(sampler2D tex, vec3 p, vec3 bw, float sc) {
-	vec2 nx_s = texture(tex, p.zy * sc).rg * 2.0 - 1.0;
-	vec2 ny_s = texture(tex, p.xz * sc).rg * 2.0 - 1.0;
-	vec2 nz_s = texture(tex, p.xy * sc).rg * 2.0 - 1.0;
+	vec2 nx_s = sample_pbr_nrm(tex, p.zy * sc);
+	vec2 ny_s = sample_pbr_nrm(tex, p.xz * sc);
+	vec2 nz_s = sample_pbr_nrm(tex, p.xy * sc);
 	return vec3(0.0, nx_s.y, nx_s.x) * bw.x
 		+ vec3(ny_s.x, 0.0, ny_s.y) * bw.y
 		+ vec3(nz_s.x, nz_s.y, 0.0) * bw.z;

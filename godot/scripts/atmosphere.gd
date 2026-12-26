@@ -200,6 +200,7 @@ func _ensure_global_shader_params() -> void:
 		["g_stage4_y", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1600.0],
 		["g_terrain_tex_enabled", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 1.0],
 		["g_poly_faceting", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.85],
+		["g_tex_randomize", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
 		["g_terrain_debug_mode", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0],
 		["g_world_origin", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.ZERO],
 		["g_rover_pos", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, -9999.0, 0.0)],

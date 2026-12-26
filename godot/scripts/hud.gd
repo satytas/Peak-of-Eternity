@@ -610,7 +610,7 @@ func on_hud_updated(snap: Dictionary) -> void:
 	if snap.has("vehicle_model"):
 		_settings.vehicle_model = clampi(int(snap["vehicle_model"]), 0, 2)
 		if is_instance_valid(_vehicle_model_btn):
-			_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+			_vehicle_model_btn.text = "Crawler Model: %s" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
 	if snap.has("terrain_texture_enabled"):
 		_settings.terrain_texture_enabled = bool(snap["terrain_texture_enabled"])
 		if is_instance_valid(_ground_tex_btn):
@@ -823,7 +823,7 @@ func _build_ui() -> void:
 	root.add_child(_fps_lbl)
 
 	_keys_hint_lbl = Label.new()
-	_keys_hint_lbl.text = "X: Summon Snow Crawler · T: Wind · H: Keys · Tab: Settings"
+	_keys_hint_lbl.text = "X: Spawn Crawler (Creative Mode) · U: Texture · P: Poly · F3: Terrain Lab · F4: Tex Lab · T: Wind · H: Keys · Tab: Settings"
 	_keys_hint_lbl.anchor_left = 1.0
 	_keys_hint_lbl.anchor_right = 1.0
 	_keys_hint_lbl.anchor_top = 0.0
@@ -1000,9 +1000,10 @@ func _make_controls_grid() -> GridContainer:
 		["WASD / Arrows", "Move & Steer (On Foot or Snow Crawler)"],
 		["X", "Spawn Crawler (Creative Mode)"],
 		["E", "Doors / Cabinet / Drive at Wheel"],
-		["U", "Toggle Rover Texture (PBR Weathered / Flat Low-Poly)"],
+		["U", "Toggle All Textures (Terrain, Rocks & Rover)"],
+		["P", "Toggle Low-Poly Facets (Crisp Faceted / Smooth)"],
 		["Scroll Wheel (In Car)", "Zoom Chase Cam In / Out Into First-Person Cockpit"],
-		["M", "Switch Crawler Model (Original / Expedition 6x6 / Fusion 4x4)"],
+		["F1 / F2 / F3 / F4", "Terrain Inspector / Chunks / Terrain Lab / Texture Lab"],
 		["6 / 7 / 8 / 9", "Warp to Stage 1 / 2 / 3 / 4 (Anytime, On Foot or Driving)"],
 		["Space", "Jump (Foot) · Cold-Gas Float (In Crawler)"],
 
@@ -1253,7 +1254,7 @@ func _build_settings_panel(root: Control) -> void:
 	_render_page.add_child(_silhouette_btn)
 
 	_vehicle_model_btn = Button.new()
-	_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+	_vehicle_model_btn.text = "Crawler Model: %s" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
 	_vehicle_model_btn.pressed.connect(func() -> void:
 		vehicle_model_cycle_requested.emit()
 	)
@@ -1466,7 +1467,7 @@ func _sync_sliders_from_settings() -> void:
 	if is_instance_valid(_vsync_btn):
 		_vsync_btn.text = "VSync: ON (Monitor Cap)" if _settings.vsync_enabled else "VSync: OFF (Uncapped)"
 	if is_instance_valid(_ground_tex_btn):
-		_ground_tex_btn.text = "Ground Texture: ON" if _settings.terrain_texture_enabled else "Ground Texture: OFF (Flat)"
+		_ground_tex_btn.text = "Ground Texture: ON (U)" if _settings.terrain_texture_enabled else "Ground Texture: OFF (U)"
 	if is_instance_valid(_silhouette_btn):
 		_silhouette_btn.text = "Mountain Silhouette: ON" if _settings.show_distant_silhouette else "Mountain Silhouette: OFF"
 	if is_instance_valid(_start_silhouette_btn):
@@ -1474,7 +1475,7 @@ func _sync_sliders_from_settings() -> void:
 	if is_instance_valid(_lab_silhouette_btn):
 		_lab_silhouette_btn.text = "Mountain Silhouettes: ON" if _settings.show_distant_silhouette else "Mountain Silhouettes: OFF"
 	if is_instance_valid(_vehicle_model_btn):
-		_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+		_vehicle_model_btn.text = "Crawler Model: %s" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
 	if is_instance_valid(_rover_tex_btn):
 		_rover_tex_btn.text = "Rover Texture: ON (PBR) (U)" if _settings.rover_texture_enabled else "Rover Texture: OFF (Flat) (U)"
 	_reset_btn.disabled = not _settings.is_modified()

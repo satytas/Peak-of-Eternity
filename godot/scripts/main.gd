@@ -72,7 +72,7 @@ func _ready() -> void:
 		else:
 			hud.open_terrain_studio()
 	)
-	texture_swapper.visibility_changed_custom.connect(func(is_open: bool) -> void: player.texture_swapper_open = is_open)
+	texture_swapper.visibility_changed_custom.connect(func(is_open: bool) -> void: player.set_texture_swapper_open(is_open))
 
 	player.hud_updated.connect(hud.on_hud_updated)
 	player.stage_changed.connect(hud.on_stage_changed)

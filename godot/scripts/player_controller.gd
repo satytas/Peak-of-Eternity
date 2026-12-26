@@ -98,6 +98,7 @@ var is_active: bool = false
 var has_started: bool = false
 var settings_open: bool = false
 var texture_swapper_open: bool = false
+var _swapper_cam_drag: bool = false
 var terrain_lab_open: bool = false
 
 var current_stage_idx: int = -1
@@ -524,8 +525,15 @@ func start_game() -> void:
 	_emit_hud_immediate()
 
 
+func set_texture_swapper_open(open: bool) -> void:
+	texture_swapper_open = open
+	if not open:
+		_swapper_cam_drag = false
+
+
 func pause_game() -> void:
 	is_active = false
+	_swapper_cam_drag = false
 	_car_thrust_pressed = false
 	left_pick.held = false
 	left_pick.planted = false
@@ -587,7 +595,7 @@ func toggle_test_storm() -> void:
 func toggle_chunk_debug() -> void:
 	var next_vis: bool = not world.chunk_debug_visible
 	world.set_chunk_debug_visible(next_vis, px, py, pz)
-	badge_triggered.emit("Voxel Chunk Grid: ON (F3)" if next_vis else "Voxel Chunk Grid: OFF")
+	badge_triggered.emit("Voxel Chunk Grid: ON (F2)" if next_vis else "Voxel Chunk Grid: OFF")
 	_emit_hud_immediate()
 
 
@@ -1160,8 +1168,16 @@ func _try_plant_pick(side_name: String, pick_obj: ClimbingGear.PickState, other_
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb_rel := event as InputEventMouseButton
+		if mb_rel.button_index == MOUSE_BUTTON_LEFT and not mb_rel.pressed and _swapper_cam_drag:
+			_swapper_cam_drag = false
+		return
+
 	if event is InputEventMouseMotion:
-		if is_active and not settings_open and not texture_swapper_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var can_look_captured: bool = is_active and not settings_open and not texture_swapper_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+		var can_look_swapper: bool = is_active and not settings_open and texture_swapper_open and _swapper_cam_drag
+		if can_look_captured or can_look_swapper:
 			var mm := event as InputEventMouseMotion
 			var sens: float = 0.0022 * settings.mouse_sensitivity
 			yaw = wrapf(yaw - mm.relative.x * sens, -PI, PI)
@@ -1394,6 +1410,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		var kev := event as InputEventKey
 		if kev.pressed and not kev.echo and kev.physical_keycode == KEY_1:
 			_toggle_picks()
+
+	if texture_swapper_open:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+				var focused_sw: Control = get_viewport().gui_get_focus_owner()
+				if focused_sw is LineEdit or focused_sw is TextEdit:
+					focused_sw.release_focus()
+				_swapper_cam_drag = true
+				return
+		return
 
 	if not in_car and event.is_action_pressed("climb_left"):
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
