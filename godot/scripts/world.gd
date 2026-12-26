@@ -147,11 +147,62 @@ func _init_resources() -> void:
 	if settings != null:
 		terrain_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 
+	var pbr_dir: String = "res://assets/textures/pbr/"
+	var t_cliff_col: Texture2D = _load_tex(pbr_dir + "cliff_color.jpg")
+	var t_cliff_nrm: Texture2D = _load_tex(pbr_dir + "cliff_normal.jpg")
+	var t_cliff_rgh: Texture2D = _load_tex(pbr_dir + "cliff_rough.jpg")
+	var t_rock_col: Texture2D = _load_tex(pbr_dir + "rock_slab_color.jpg")
+	var t_rock_nrm: Texture2D = _load_tex(pbr_dir + "rock_slab_normal.jpg")
+	var t_rock_rgh: Texture2D = _load_tex(pbr_dir + "rock_slab_rough.jpg")
+	var t_snow_col: Texture2D = _load_tex(pbr_dir + "snow_color.jpg")
+	var t_snow_nrm: Texture2D = _load_tex(pbr_dir + "snow_normal.jpg")
+	var t_snow_rgh: Texture2D = _load_tex(pbr_dir + "snow_rough.jpg")
+	var t_dirt_col: Texture2D = _load_tex(pbr_dir + "dirt_color.jpg")
+	var t_dirt_nrm: Texture2D = _load_tex(pbr_dir + "dirt_normal.jpg")
+	var t_grass_col: Texture2D = _load_tex(pbr_dir + "grass_color.jpg")
+	var t_grass_nrm: Texture2D = _load_tex(pbr_dir + "grass_normal.jpg")
+	var t_bark_col: Texture2D = _load_tex(pbr_dir + "bark_color.jpg")
+	var t_bark_nrm: Texture2D = _load_tex(pbr_dir + "bark_normal.jpg")
+	var t_moss_col: Texture2D = _load_tex(pbr_dir + "moss_color.jpg")
+	var t_moss_nrm: Texture2D = _load_tex(pbr_dir + "moss_normal.jpg")
+	var t_ice_col: Texture2D = _load_tex(pbr_dir + "ice_color.jpg")
+	var t_ice_nrm: Texture2D = _load_tex(pbr_dir + "ice_normal.jpg")
+	var t_ice_rgh: Texture2D = _load_tex(pbr_dir + "ice_rough.jpg")
+	var has_pbr_terrain: bool = (t_cliff_col != null and t_snow_col != null and t_dirt_col != null and t_grass_col != null and t_ice_col != null)
+	if has_pbr_terrain:
+		terrain_mat.set_shader_parameter("u_pbr_enabled", 1.0)
+		terrain_mat.set_shader_parameter("u_cliff_col", t_cliff_col)
+		terrain_mat.set_shader_parameter("u_cliff_nrm", t_cliff_nrm)
+		terrain_mat.set_shader_parameter("u_cliff_rgh", t_cliff_rgh)
+		terrain_mat.set_shader_parameter("u_snow_col", t_snow_col)
+		terrain_mat.set_shader_parameter("u_snow_nrm", t_snow_nrm)
+		terrain_mat.set_shader_parameter("u_snow_rgh", t_snow_rgh)
+		terrain_mat.set_shader_parameter("u_dirt_col", t_dirt_col)
+		terrain_mat.set_shader_parameter("u_dirt_nrm", t_dirt_nrm)
+		terrain_mat.set_shader_parameter("u_grass_col", t_grass_col)
+		terrain_mat.set_shader_parameter("u_grass_nrm", t_grass_nrm)
+		terrain_mat.set_shader_parameter("u_ice_col", t_ice_col)
+		terrain_mat.set_shader_parameter("u_ice_nrm", t_ice_nrm)
+
 	boulder_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.90, 0.0)
 	boulder_mat.set_shader_parameter("u_terrain_rock_match", 1.0)
+	if t_rock_col != null and t_moss_col != null:
+		boulder_mat.set_shader_parameter("u_use_pbr_tex", 1.0)
+		boulder_mat.set_shader_parameter("u_pbr_uv_scale", 0.24)
+		boulder_mat.set_shader_parameter("u_pbr_col", t_rock_col)
+		boulder_mat.set_shader_parameter("u_pbr_nrm", t_rock_nrm)
+		boulder_mat.set_shader_parameter("u_pbr_rgh", t_rock_rgh)
+		boulder_mat.set_shader_parameter("u_pbr_top_col", t_moss_col)
+		boulder_mat.set_shader_parameter("u_pbr_top_nrm", t_moss_nrm)
 	trunk_mat = _make_prop_mat(Color.html("#6c5340"), 0.96, 0.0)
 	snag_mat = _make_prop_mat(Color.html("#948a7e"), 0.94, 0.0)
 	log_mat = _make_prop_mat(Color.html("#745a48"), 0.94, 0.0)
+	if t_bark_col != null:
+		for bm in [trunk_mat, log_mat]:
+			bm.set_shader_parameter("u_use_pbr_tex", 1.0)
+			bm.set_shader_parameter("u_pbr_uv_scale", 0.45)
+			bm.set_shader_parameter("u_pbr_col", t_bark_col)
+			bm.set_shader_parameter("u_pbr_nrm", t_bark_nrm)
 
 	pine_mat = ShaderMaterial.new()
 	pine_mat.shader = _foliage_shader
@@ -160,6 +211,10 @@ func _init_resources() -> void:
 	pine_mat.set_shader_parameter("u_albedo", Color.WHITE)
 	pine_mat.set_shader_parameter("u_roughness", 0.88)
 	pine_mat.set_shader_parameter("u_wind_strength", 0.22)
+	if t_moss_col != null:
+		pine_mat.set_shader_parameter("u_use_pbr_foliage", 1.0)
+		pine_mat.set_shader_parameter("u_needle_detail_tex", t_moss_col)
+		pine_mat.set_shader_parameter("u_needle_nrm_tex", t_moss_nrm)
 
 	shrub_mat = ShaderMaterial.new()
 	shrub_mat.shader = _foliage_shader
@@ -196,6 +251,14 @@ func _init_resources() -> void:
 	alpine_rock_mat.set_shader_parameter("u_terrain_rock_match", 1.0)
 	alpine_rock_mat.set_shader_parameter("u_apron_blend", 1.0)
 	alpine_rock_mat.set_shader_parameter("u_detail_tex", terrain_texs["detail"])
+	if t_rock_col != null and t_snow_col != null:
+		alpine_rock_mat.set_shader_parameter("u_use_pbr_tex", 1.0)
+		alpine_rock_mat.set_shader_parameter("u_pbr_uv_scale", 0.11)
+		alpine_rock_mat.set_shader_parameter("u_pbr_col", t_rock_col)
+		alpine_rock_mat.set_shader_parameter("u_pbr_nrm", t_rock_nrm)
+		alpine_rock_mat.set_shader_parameter("u_pbr_rgh", t_rock_rgh)
+		alpine_rock_mat.set_shader_parameter("u_pbr_top_col", t_snow_col)
+		alpine_rock_mat.set_shader_parameter("u_pbr_top_nrm", t_snow_nrm)
 	if settings != null:
 		alpine_rock_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 	alpine_rock_mat.set_shader_parameter("u_snow_cap_y", 1560.0)
@@ -205,6 +268,14 @@ func _init_resources() -> void:
 	ice_spike_mat.set_shader_parameter("u_glacier_ice", 1.0)
 	ice_spike_mat.set_shader_parameter("u_ice_rim", 0.0)
 	ice_spike_mat.set_shader_parameter("u_detail_tex", terrain_texs["detail"])
+	if t_ice_col != null and t_snow_col != null:
+		ice_spike_mat.set_shader_parameter("u_use_pbr_tex", 1.0)
+		ice_spike_mat.set_shader_parameter("u_pbr_uv_scale", 0.14)
+		ice_spike_mat.set_shader_parameter("u_pbr_col", t_ice_col)
+		ice_spike_mat.set_shader_parameter("u_pbr_nrm", t_ice_nrm)
+		ice_spike_mat.set_shader_parameter("u_pbr_rgh", t_ice_rgh)
+		ice_spike_mat.set_shader_parameter("u_pbr_top_col", t_snow_col)
+		ice_spike_mat.set_shader_parameter("u_pbr_top_nrm", t_snow_nrm)
 	if settings != null:
 		ice_spike_mat.set_shader_parameter("u_stage_snow", settings.get_stage_snow_vec4())
 	prop_vcol_mat = _make_prop_mat(Color(1.0, 1.0, 1.0), 0.88, 0.04)
@@ -328,6 +399,14 @@ func _extract_first_mesh(node: Node) -> Mesh:
 		var found: Mesh = _extract_first_mesh(child)
 		if found != null:
 			return found
+	return null
+
+
+func _load_tex(res_path: String) -> Texture2D:
+	if ResourceLoader.exists(res_path):
+		var t: Variant = load(res_path)
+		if t is Texture2D:
+			return t as Texture2D
 	return null
 
 

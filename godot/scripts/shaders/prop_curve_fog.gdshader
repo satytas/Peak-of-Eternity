@@ -11,6 +11,13 @@ uniform float u_apron_blend = 0.0;
 uniform float u_glacier_ice = 0.0;
 uniform vec4 u_stage_snow = vec4(0.0, 0.0, 0.55, 0.60);
 uniform sampler2D u_detail_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_pbr_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_pbr_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_pbr_rgh : filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_pbr_top_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_pbr_top_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform float u_use_pbr_tex = 0.0;
+uniform float u_pbr_uv_scale = 0.14;
 uniform float u_prop_fade_start = 99999.0;
 uniform float u_prop_fade_end = 99999.0;
 
@@ -148,6 +155,21 @@ float bayer4(vec2 p) {
 	return 0.34375;
 }
 
+vec3 triplanar_col_p(sampler2D tex, vec3 p, vec3 bw, float sc) {
+	return texture(tex, p.zy * sc).rgb * bw.x
+		+ texture(tex, p.xz * sc).rgb * bw.y
+		+ texture(tex, p.xy * sc).rgb * bw.z;
+}
+
+vec3 triplanar_nrm_pert_p(sampler2D tex, vec3 p, vec3 bw, float sc) {
+	vec2 nx_s = texture(tex, p.zy * sc).rg * 2.0 - 1.0;
+	vec2 ny_s = texture(tex, p.xz * sc).rg * 2.0 - 1.0;
+	vec2 nz_s = texture(tex, p.xy * sc).rg * 2.0 - 1.0;
+	return vec3(0.0, nx_s.y, nx_s.x) * bw.x
+		+ vec3(ny_s.x, 0.0, ny_s.y) * bw.y
+		+ vec3(nz_s.x, nz_s.y, 0.0) * bw.z;
+}
+
 void vertex() {
 	v_local_y = VERTEX.y;
 	v_raw_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -233,10 +255,26 @@ void fragment() {
 			match_col = ice_col;
 		}
 
-		// Matching triplanar granite mineral grain from shared terrain detail texture
+		// Matching triplanar granite mineral grain (or real CC0 1K PBR rock/ice maps when u_use_pbr_tex > 0.5)
 		float tex_on = clamp(g_terrain_tex_enabled, 0.0, 1.0);
 		float det_fade = (1.0 - smoothstep(26.0, 210.0, cam_dist_early)) * smoothstep(2.0, 7.5, cam_dist_early) * tex_on;
-		if (det_fade > 0.01) {
+		float pbr_fade = (1.0 - smoothstep(45.0, 190.0, cam_dist_early)) * tex_on;
+		float pbr_rgh_mod = -1.0;
+		vec3 pbr_nrm_base = vec3(0.0);
+		if (u_use_pbr_tex > 0.5 && tex_on > 0.01 && pbr_fade > 0.01) {
+			vec3 bw_p = pow(abs(out_wn), vec3(6.0));
+			bw_p /= max(0.001, bw_p.x + bw_p.y + bw_p.z);
+			vec3 c_pbr = triplanar_col_p(u_pbr_col, cp, bw_p, u_pbr_uv_scale);
+			if (u_glacier_ice > 0.5) {
+				match_col = mix(match_col, mix(match_col, c_pbr * vec3(0.76, 0.92, 1.06), 0.58), 0.80 * pbr_fade);
+				pbr_nrm_base = triplanar_nrm_pert_p(u_pbr_nrm, cp, bw_p, u_pbr_uv_scale) * (0.30 * pbr_fade);
+				pbr_rgh_mod = mix(0.32, clamp(triplanar_col_p(u_pbr_rgh, cp, bw_p, u_pbr_uv_scale).r * 0.68, 0.16, 0.60), pbr_fade);
+			} else {
+				match_col = mix(match_col, match_col * mix(vec3(0.55), c_pbr * 1.90, 0.76), 0.82 * pbr_fade);
+				pbr_nrm_base = triplanar_nrm_pert_p(u_pbr_nrm, cp, bw_p, u_pbr_uv_scale) * (0.36 * pbr_fade);
+				pbr_rgh_mod = mix(0.90, clamp(triplanar_col_p(u_pbr_rgh, cp, bw_p, u_pbr_uv_scale).r, 0.45, 0.98), pbr_fade);
+			}
+		} else if (det_fade > 0.01) {
 			vec3 bw = pow(abs(out_wn), vec3(6.0));
 			bw /= max(0.001, bw.x + bw.y + bw.z);
 			vec3 det_r = texture(u_detail_tex, cp.zy * 0.11).rgb * bw.x
@@ -287,6 +325,13 @@ void fragment() {
 			vec3 s3_sn = mix(vec3(0.66, 0.75, 0.86), vec3(0.84, 0.89, 0.94), drift_t) + (grain_n - 0.5) * 0.012;
 			vec3 s4_sn = mix(vec3(0.64, 0.74, 0.87), vec3(0.83, 0.88, 0.95), drift_t) + (grain_n - 0.5) * 0.011;
 			snow_col = mix(s3_sn, s4_sn, s4_w);
+			if (u_use_pbr_tex > 0.5 && tex_on > 0.01 && pbr_fade > 0.01 && snow_on_ledge > 0.02) {
+				vec3 bw_sn = pow(abs(out_wn), vec3(6.0));
+				bw_sn /= max(0.001, bw_sn.x + bw_sn.y + bw_sn.z);
+				vec3 c_sn_t = triplanar_col_p(u_pbr_top_col, cp, bw_sn, 0.10);
+				snow_col = mix(snow_col, snow_col * mix(vec3(0.84), c_sn_t * 1.18, 0.65), 0.72 * pbr_fade);
+				pbr_nrm_base = mix(pbr_nrm_base, triplanar_nrm_pert_p(u_pbr_top_nrm, cp, bw_sn, 0.10) * (0.24 * pbr_fade), snow_on_ledge);
+			}
 			match_col = mix(match_col, snow_col, snow_on_ledge * 0.96);
 		}
 
@@ -315,14 +360,19 @@ void fragment() {
 			ground_col = mix(ground_col, meadow_base_r, grass_w_r * 0.92);
 		}
 		match_col = mix(match_col, ground_col, base_melt * 0.96);
+		if (dot(pbr_nrm_base, pbr_nrm_base) > 1e-6) {
+			out_wn = normalize(out_wn + pbr_nrm_base * (1.0 - base_melt * 0.75));
+		}
 		out_wn = normalize(mix(out_wn, vec3(0.0, 1.0, 0.0), base_melt * base_melt * 0.36));
 
 		float total_snow = clamp(max(snow_on_ledge, base_melt * snow_on_ground), 0.0, 1.0);
 		if (u_glacier_ice > 0.5) {
-			rough_val = mix(0.32, 0.82, total_snow);
+			float ice_r = pbr_rgh_mod >= 0.0 ? pbr_rgh_mod : 0.32;
+			rough_val = mix(ice_r, 0.82, total_snow);
 			spec_val = mix(0.38, 0.20, total_snow);
 		} else {
-			rough_val = mix(0.90, 0.82, total_snow);
+			float rock_r = pbr_rgh_mod >= 0.0 ? pbr_rgh_mod : 0.90;
+			rough_val = mix(rock_r, 0.82, total_snow);
 			spec_val = 0.20;
 		}
 		base_col = match_col;
@@ -363,6 +413,24 @@ void fragment() {
 		float s1_drape = smoothstep(0.22, 0.52, v_world_norm.y) * smoothstep(0.45, 1.35, v_local_y) * smoothstep(0.36, 0.70, moss_patch);
 		float s1_moss = s1_m * clamp(max(s1_top_moss, s1_drape * 0.85), 0.0, 1.0);
 		vec3 moss_col = mix(vec3(0.068, 0.128, 0.052), vec3(0.118, 0.188, 0.074), moss_patch);
+		if (u_use_pbr_tex > 0.5 && g_terrain_tex_enabled > 0.01) {
+			float pbr_b_fade = (1.0 - smoothstep(40.0, 180.0, cam_dist_early)) * clamp(g_terrain_tex_enabled, 0.0, 1.0);
+			if (pbr_b_fade > 0.01) {
+				vec3 bw_b = pow(abs(out_wn), vec3(6.0));
+				bw_b /= max(0.001, bw_b.x + bw_b.y + bw_b.z);
+				vec3 c_rb = triplanar_col_p(u_pbr_col, true_p, bw_b, u_pbr_uv_scale);
+				match_col = mix(match_col, match_col * mix(vec3(0.56), c_rb * 1.90, 0.75), 0.80 * pbr_b_fade);
+				vec3 n_rb = triplanar_nrm_pert_p(u_pbr_nrm, true_p, bw_b, u_pbr_uv_scale) * (0.36 * pbr_b_fade);
+				if (s1_moss > 0.02) {
+					vec3 c_mb = triplanar_col_p(u_pbr_top_col, true_p, bw_b, u_pbr_uv_scale * 1.45);
+					moss_col = mix(moss_col, moss_col * mix(vec3(0.65), c_mb * 2.0, 0.70), 0.78 * pbr_b_fade);
+					n_rb = mix(n_rb, triplanar_nrm_pert_p(u_pbr_top_nrm, true_p, bw_b, u_pbr_uv_scale * 1.45) * (0.28 * pbr_b_fade), s1_moss);
+				}
+				if (dot(n_rb, n_rb) > 1e-6) {
+					out_wn = normalize(out_wn + n_rb);
+				}
+			}
+		}
 		match_col = mix(match_col, moss_col, s1_moss * 0.92);
 		rough_val = mix(rough_val, 0.94, s1_moss * 0.7);
 
@@ -385,7 +453,21 @@ void fragment() {
 		base_col = mix(base_col, vec3(0.84, 0.89, 0.96), up_snow * 0.88);
 		rough_val = mix(rough_val, 0.74, up_snow * 0.6);
 	}
-	if (u_terrain_rock_match > 0.5 && u_apron_blend > 0.5) {
+	if (u_terrain_rock_match < 0.5 && u_use_pbr_tex > 0.5 && g_terrain_tex_enabled > 0.01) {
+		float pbr_bk_fade = (1.0 - smoothstep(35.0, 145.0, cam_dist_early)) * clamp(g_terrain_tex_enabled, 0.0, 1.0);
+		if (pbr_bk_fade > 0.01) {
+			vec3 wp_bk = v_raw_world_pos + g_world_origin;
+			vec3 bw_bk = pow(abs(out_wn), vec3(6.0));
+			bw_bk /= max(0.001, bw_bk.x + bw_bk.y + bw_bk.z);
+			vec3 c_bk = triplanar_col_p(u_pbr_col, wp_bk, bw_bk, u_pbr_uv_scale);
+			base_col = mix(base_col, base_col * mix(vec3(0.55), c_bk * 2.05, 0.76), 0.82 * pbr_bk_fade);
+			vec3 n_bk = triplanar_nrm_pert_p(u_pbr_nrm, wp_bk, bw_bk, u_pbr_uv_scale) * (0.38 * pbr_bk_fade);
+			if (dot(n_bk, n_bk) > 1e-6) {
+				out_wn = normalize(out_wn + n_bk);
+			}
+		}
+	}
+	if ((u_terrain_rock_match > 0.5) || (u_use_pbr_tex > 0.5 && g_terrain_tex_enabled > 0.01)) {
 		NORMAL = normalize((VIEW_MATRIX * vec4(out_wn, 0.0)).xyz);
 	}
 	ALBEDO = base_col;

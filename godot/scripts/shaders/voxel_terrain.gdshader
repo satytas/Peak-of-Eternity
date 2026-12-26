@@ -50,6 +50,21 @@ global uniform float g_terrain_debug_mode;
 uniform sampler2D u_detail_tex : filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
 
+// Real CC0 1K PBR surface maps (controlled live by g_terrain_tex_enabled / U toggle)
+uniform sampler2D u_cliff_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_cliff_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_cliff_rgh : filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_snow_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_snow_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_snow_rgh : filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_dirt_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_dirt_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_grass_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_grass_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_ice_col : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_ice_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform float u_pbr_enabled = 0.0;
+
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
 
@@ -186,6 +201,21 @@ vec2 stage1_trail_metrics(vec3 wp, float stage2_y) {
 	float trail_w = (1.0 - smoothstep(0.68, 1.20, d_eff)) * elev_mask;
 	float rut_band = exp(-pow((d_min - 0.44) / 0.16, 2.0)) * trail_w;
 	return vec2(trail_w, rut_band);
+}
+
+vec3 triplanar_col(sampler2D tex, vec3 p, vec3 bw, float sc) {
+	return texture(tex, p.zy * sc).rgb * bw.x
+		+ texture(tex, p.xz * sc).rgb * bw.y
+		+ texture(tex, p.xy * sc).rgb * bw.z;
+}
+
+vec3 triplanar_nrm_pert(sampler2D tex, vec3 p, vec3 bw, float sc) {
+	vec2 nx_s = texture(tex, p.zy * sc).rg * 2.0 - 1.0;
+	vec2 ny_s = texture(tex, p.xz * sc).rg * 2.0 - 1.0;
+	vec2 nz_s = texture(tex, p.xy * sc).rg * 2.0 - 1.0;
+	return vec3(0.0, nx_s.y, nx_s.x) * bw.x
+		+ vec3(ny_s.x, 0.0, ny_s.y) * bw.y
+		+ vec3(nz_s.x, nz_s.y, 0.0) * bw.z;
 }
 
 void vertex() {
@@ -461,13 +491,81 @@ void fragment() {
 		col = mix(col, cave_rock, overhang_w * 0.70);
 	}
 
-	// Tactile surface detail (richer turf weave & loam/gravel grit in Stage I, crisp mineral rock grain & wind sastrugi in Stages II-IV)
+	// Tactile surface detail (CC0 PBR triplanar textures when u_pbr_enabled & g_terrain_tex_enabled are ON)
 	float tex_on = clamp(g_terrain_tex_enabled, 0.0, 1.0);
 	float s1_ground = clamp(max(green_dom, earth_dom), 0.0, 1.0);
 	float close_clean = mix(smoothstep(2.0, 8.5, cam_dist), smoothstep(0.5, 2.4, cam_dist), s1_ground);
 	float dist_atten = close_clean * mix(0.14, mix(0.52, 0.88, s1_ground), 1.0 - smoothstep(26.0, 195.0, cam_dist)) * tex_on;
 	float surface_pat = 0.5;
-	if (dist_atten > 0.01 && ice_w < 0.45) {
+	float pbr_rough_override = -1.0;
+	if (u_pbr_enabled > 0.5 && tex_on > 0.01) {
+		float pbr_fade = (1.0 - smoothstep(140.0, 420.0, cam_dist)) * tex_on;
+		float nrm_fade = (1.0 - smoothstep(55.0, 210.0, cam_dist)) * tex_on;
+		vec3 bw = pow(abs(wn), vec3(6.0));
+		bw /= max(0.001, bw.x + bw.y + bw.z);
+
+		float w_snow = snow_mix;
+		float w_ice = ice_w;
+		float w_grass = green_dom * (1.0 - snow_mix);
+		float w_dirt = clamp(max(earth_dom, trail_dom) * (1.0 - green_dom * 0.85) * (1.0 - snow_mix), 0.0, 1.0);
+		float w_rock = clamp(1.0 - clamp(w_snow + w_ice + w_grass + w_dirt, 0.0, 1.0), 0.0, 1.0);
+
+		vec3 nrm_acc = vec3(0.0);
+		float rgh_acc = 0.0;
+		float rgh_w = 0.0;
+
+		if (w_rock > 0.02 && pbr_fade > 0.01) {
+			vec3 c_rock = triplanar_col(u_cliff_col, wp, bw, 0.075);
+			col = mix(col, col * mix(vec3(0.55), c_rock * 1.85, 0.72), w_rock * 0.78 * pbr_fade);
+			rgh_acc += triplanar_col(u_cliff_rgh, wp, bw, 0.075).r * w_rock;
+			rgh_w += w_rock;
+			if (nrm_fade > 0.01) {
+				nrm_acc += triplanar_nrm_pert(u_cliff_nrm, wp, bw, 0.075) * (0.36 * nrm_fade * w_rock);
+			}
+		}
+		if (w_grass > 0.02 && pbr_fade > 0.01) {
+			vec3 c_grass = triplanar_col(u_grass_col, wp, bw, 0.16);
+			col = mix(col, col * mix(vec3(0.62), c_grass * 2.10, 0.70), w_grass * 0.75 * pbr_fade);
+			rgh_acc += 0.90 * w_grass;
+			rgh_w += w_grass;
+			if (nrm_fade > 0.01) {
+				nrm_acc += triplanar_nrm_pert(u_grass_nrm, wp, bw, 0.16) * (0.28 * nrm_fade * w_grass);
+			}
+		}
+		if (w_dirt > 0.02 && pbr_fade > 0.01) {
+			vec3 c_dirt = triplanar_col(u_dirt_col, wp, bw, 0.18);
+			col = mix(col, col * mix(vec3(0.58), c_dirt * 2.00, 0.74), w_dirt * 0.80 * pbr_fade);
+			rgh_acc += 0.92 * w_dirt;
+			rgh_w += w_dirt;
+			if (nrm_fade > 0.01) {
+				nrm_acc += triplanar_nrm_pert(u_dirt_nrm, wp, bw, 0.18) * (0.34 * nrm_fade * w_dirt);
+			}
+		}
+		if (w_snow > 0.02 && pbr_fade > 0.01) {
+			vec3 c_snow = triplanar_col(u_snow_col, wp, bw, 0.10);
+			col = mix(col, col * mix(vec3(0.84), c_snow * 1.18, 0.65), w_snow * 0.72 * pbr_fade);
+			rgh_acc += triplanar_col(u_snow_rgh, wp, bw, 0.10).r * w_snow;
+			rgh_w += w_snow;
+			if (nrm_fade > 0.01) {
+				nrm_acc += triplanar_nrm_pert(u_snow_nrm, wp, bw, 0.10) * (0.24 * nrm_fade * w_snow);
+			}
+		}
+		if (w_ice > 0.02 && pbr_fade > 0.01) {
+			vec3 c_ice = triplanar_col(u_ice_col, wp, bw, 0.12);
+			col = mix(col, mix(col, c_ice * vec3(0.76, 0.92, 1.05), 0.55), w_ice * 0.78 * pbr_fade);
+			rgh_acc += 0.28 * w_ice;
+			rgh_w += w_ice;
+			if (nrm_fade > 0.01) {
+				nrm_acc += triplanar_nrm_pert(u_ice_nrm, wp, bw, 0.12) * (0.32 * nrm_fade * w_ice);
+			}
+		}
+		if (dot(nrm_acc, nrm_acc) > 1e-6) {
+			wn = normalize(wn + nrm_acc);
+		}
+		if (rgh_w > 0.02) {
+			pbr_rough_override = clamp(mix(0.85, rgh_acc / rgh_w, pbr_fade), 0.22, 0.98);
+		}
+	} else if (dist_atten > 0.01 && ice_w < 0.45) {
 		vec3 bw = pow(abs(wn), vec3(6.0));
 		bw /= max(0.001, bw.x + bw.y + bw.z);
 		float det_uv_scale = mix(0.11, 0.22, s1_ground);
@@ -657,8 +755,8 @@ void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	ALBEDO = clamp(col, vec3(0.0), vec3(1.0));
 	EMISSION = dbg_emit;
-	float base_rough = clamp(mix(0.90, 0.82, snow_mix) + (0.5 - surface_pat) * 0.08 * dist_atten, 0.72, 0.98);
-	ROUGHNESS = dbg_mode > 0 ? 0.92 : mix(base_rough, mix(0.38, 0.44, s4_w), ice_w);
+	float base_rough = pbr_rough_override >= 0.0 ? pbr_rough_override : clamp(mix(0.90, 0.82, snow_mix) + (0.5 - surface_pat) * 0.08 * dist_atten, 0.72, 0.98);
+	ROUGHNESS = dbg_mode > 0 ? 0.92 : (pbr_rough_override >= 0.0 ? base_rough : mix(base_rough, mix(0.38, 0.44, s4_w), ice_w));
 	METALLIC = dbg_mode > 0 ? 0.0 : mix(0.01, 0.04, ice_w);
 	SPECULAR = dbg_mode > 0 ? 0.05 : mix(mix(0.20, 0.12, green_dom), 0.40, ice_w);
 

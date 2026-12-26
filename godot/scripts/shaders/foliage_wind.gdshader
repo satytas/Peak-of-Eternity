@@ -2,6 +2,9 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_disabled, diffuse_burley, specular_schlick_ggx;
 
 uniform sampler2D u_foliage_tex : source_color, filter_linear_mipmap;
+uniform sampler2D u_needle_detail_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D u_needle_nrm_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform float u_use_pbr_foliage = 0.0;
 uniform float u_alpha_scissor = 0.38;
 uniform vec3 u_albedo : source_color = vec3(1.0);
 uniform float u_roughness = 0.88;
@@ -35,6 +38,7 @@ uniform float u_night_mix = 0.0;
 uniform float u_storm_strength = 0.0;
 
 global uniform vec3 g_world_origin;
+global uniform float g_terrain_tex_enabled;
 
 varying vec3 v_raw_world_pos;
 varying float v_tree_var;
@@ -80,12 +84,21 @@ void fragment() {
 	// Cold Northern Alpine conifer palette: deep blue-spruce -> cool silver-pine -> subtle frosted sage
 	vec3 tree_tint = mix(vec3(0.76, 0.90, 0.98), vec3(0.96, 1.00, 0.92), v_tree_var);
 	vec3 lit_col = clamp(u_albedo * COLOR.rgb * tex.rgb * tree_tint, vec3(0.0), vec3(1.0));
+	vec3 n_surf = FRONT_FACING ? NORMAL : -NORMAL;
+	if (u_use_pbr_foliage > 0.5 && g_terrain_tex_enabled > 0.01) {
+		float near_f = (1.0 - smoothstep(28.0, 120.0, length(v_raw_world_pos - u_cam_pos))) * clamp(g_terrain_tex_enabled, 0.0, 1.0);
+		if (near_f > 0.01) {
+			vec3 det_c = texture(u_needle_detail_tex, UV * 2.5).rgb;
+			lit_col = clamp(mix(lit_col, lit_col * mix(vec3(0.65), det_c * 1.9, 0.55), 0.65 * near_f), vec3(0.0), vec3(1.0));
+			vec2 dn = texture(u_needle_nrm_tex, UV * 2.5).rg * 2.0 - 1.0;
+			n_surf = normalize(n_surf + vec3(dn.x, dn.y, 0.0) * (0.20 * near_f));
+		}
+	}
 	ALBEDO = lit_col;
 	ROUGHNESS = u_roughness;
 	METALLIC = 0.0;
 	SPECULAR = 0.03;
 	BACKLIGHT = lit_col * 0.26;
-	vec3 n_surf = FRONT_FACING ? NORMAL : -NORMAL;
 	NORMAL = normalize(mix(n_surf, vec3(0.0, 1.0, 0.0), 0.52));
 
 	vec3 cam_to_frag = v_raw_world_pos - u_cam_pos;
