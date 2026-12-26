@@ -283,6 +283,9 @@ func _init_resources() -> void:
 		_load_glb_mesh("res://assets/models/erratic_slope_outcrop_a.glb"),  # 7: Thick slope-embedded mountainside shoulder
 		_load_glb_mesh("res://assets/models/erratic_slope_outcrop_b.glb"),  # 8: Tiered double-shelf mountainside outcrop
 		_load_glb_mesh("res://assets/models/s2_stone_cairn.glb"),           # 9: Terrain-matched stacked alpine cairn
+		_load_glb_mesh("res://assets/models/erratic_wide_bench.glb"),       # 10: Extra-wide flat stratified granite bench
+		_load_glb_mesh("res://assets/models/erratic_tall_buttress_a.glb"),  # 11: Tall tapered hillside-embedded mountain rib
+		_load_glb_mesh("res://assets/models/erratic_tall_buttress_b.glb"),  # 12: Stepped twin-fin tall hillside crag
 	]
 	ice_spike_meshes = [
 		_load_glb_mesh("res://assets/models/alpine_ice_shelf_a.glb"),       # 0: Broad wind-fluted glacier blue-ice lens
