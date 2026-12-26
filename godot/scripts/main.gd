@@ -7,6 +7,7 @@ var gear: ClimbingGear
 var audio: AscentAudio
 var player: AscentPlayer
 var hud: AscentHud
+var texture_swapper: TextureSwapperPanel
 
 
 func _ready() -> void:
@@ -59,6 +60,13 @@ func _ready() -> void:
 		hud.name = "HUD"
 		add_child(hud)
 	hud.setup(settings)
+
+	texture_swapper = TextureSwapperPanel.new()
+	texture_swapper.name = "TextureSwapper"
+	add_child(texture_swapper)
+	texture_swapper.setup(world, player)
+	player.texture_swapper_toggled.connect(texture_swapper.toggle_panel)
+	texture_swapper.visibility_changed_custom.connect(func(is_open: bool) -> void: player.texture_swapper_open = is_open)
 
 	player.hud_updated.connect(hud.on_hud_updated)
 	player.stage_changed.connect(hud.on_stage_changed)

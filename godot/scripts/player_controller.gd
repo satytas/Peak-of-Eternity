@@ -7,6 +7,7 @@ signal badge_triggered(text: String)
 signal impact_flashed()
 signal help_toggled()
 signal terrain_lab_escape()
+signal texture_swapper_toggled()
 
 const PLAYER_RADIUS: float = 0.42
 const EYE_HEIGHT: float = 1.65
@@ -95,6 +96,7 @@ var _dbg_peak_timer: float = 0.0
 var is_active: bool = false
 var has_started: bool = false
 var settings_open: bool = false
+var texture_swapper_open: bool = false
 var terrain_lab_open: bool = false
 
 var current_stage_idx: int = -1
@@ -141,6 +143,7 @@ static func ensure_input_map() -> void:
 	_bind_keys("interact_vehicle", [KEY_E])
 	_bind_keys("toggle_rover_texture", [KEY_U])
 	_bind_keys("toggle_poly_faces", [KEY_P])
+	_bind_keys("toggle_texture_swapper", [KEY_K])
 	_bind_keys("toggle_headlights", [KEY_Z])
 	_bind_keys("toggle_picks", [KEY_Q])
 	_bind_keys("use_rope", [KEY_R])
@@ -1156,7 +1159,7 @@ func _try_plant_pick(side_name: String, pick_obj: ClimbingGear.PickState, other_
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
-		if is_active and not settings_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		if is_active and not settings_open and not texture_swapper_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var mm := event as InputEventMouseMotion
 			var sens: float = 0.0022 * settings.mouse_sensitivity
 			yaw = wrapf(yaw - mm.relative.x * sens, -PI, PI)
@@ -1263,6 +1266,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	elif event.is_action_pressed("toggle_poly_faces"):
 		toggle_poly_faces()
+		return
+	elif event.is_action_pressed("toggle_texture_swapper"):
+		texture_swapper_toggled.emit()
 		return
 	elif event.is_action_pressed("toggle_headlights"):
 		if in_car and rover != null:

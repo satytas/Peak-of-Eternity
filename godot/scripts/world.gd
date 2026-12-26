@@ -410,6 +410,101 @@ func _load_tex(res_path: String) -> Texture2D:
 	return null
 
 
+func apply_pbr_slot_textures(slot: String, col_tex: Texture2D, nrm_tex: Texture2D, rgh_tex: Texture2D = null) -> void:
+	if terrain_mat == null:
+		return
+	match slot:
+		"cliff":
+			if col_tex != null:
+				terrain_mat.set_shader_parameter("u_cliff_col", col_tex)
+			if nrm_tex != null:
+				terrain_mat.set_shader_parameter("u_cliff_nrm", nrm_tex)
+			if rgh_tex != null:
+				terrain_mat.set_shader_parameter("u_cliff_rgh", rgh_tex)
+			terrain_mat.set_shader_parameter("u_pbr_enabled", 1.0)
+		"rock_slab":
+			for rm in [alpine_rock_mat, boulder_mat]:
+				if rm != null:
+					rm.set_shader_parameter("u_use_pbr_tex", 1.0)
+					if col_tex != null:
+						rm.set_shader_parameter("u_pbr_col", col_tex)
+					if nrm_tex != null:
+						rm.set_shader_parameter("u_pbr_nrm", nrm_tex)
+					if rgh_tex != null:
+						rm.set_shader_parameter("u_pbr_rgh", rgh_tex)
+		"cliff_and_rock":
+			apply_pbr_slot_textures("cliff", col_tex, nrm_tex, rgh_tex)
+			apply_pbr_slot_textures("rock_slab", col_tex, nrm_tex, rgh_tex)
+		"snow":
+			if col_tex != null:
+				terrain_mat.set_shader_parameter("u_snow_col", col_tex)
+			if nrm_tex != null:
+				terrain_mat.set_shader_parameter("u_snow_nrm", nrm_tex)
+			if rgh_tex != null:
+				terrain_mat.set_shader_parameter("u_snow_rgh", rgh_tex)
+			for sm in [alpine_rock_mat, ice_spike_mat]:
+				if sm != null:
+					if col_tex != null:
+						sm.set_shader_parameter("u_pbr_top_col", col_tex)
+					if nrm_tex != null:
+						sm.set_shader_parameter("u_pbr_top_nrm", nrm_tex)
+		"dirt":
+			if col_tex != null:
+				terrain_mat.set_shader_parameter("u_dirt_col", col_tex)
+			if nrm_tex != null:
+				terrain_mat.set_shader_parameter("u_dirt_nrm", nrm_tex)
+		"grass":
+			if col_tex != null:
+				terrain_mat.set_shader_parameter("u_grass_col", col_tex)
+			if nrm_tex != null:
+				terrain_mat.set_shader_parameter("u_grass_nrm", nrm_tex)
+		"bark":
+			for bm in [trunk_mat, log_mat]:
+				if bm != null:
+					bm.set_shader_parameter("u_use_pbr_tex", 1.0)
+					if col_tex != null:
+						bm.set_shader_parameter("u_pbr_col", col_tex)
+					if nrm_tex != null:
+						bm.set_shader_parameter("u_pbr_nrm", nrm_tex)
+		"moss":
+			if boulder_mat != null:
+				if col_tex != null:
+					boulder_mat.set_shader_parameter("u_pbr_top_col", col_tex)
+				if nrm_tex != null:
+					boulder_mat.set_shader_parameter("u_pbr_top_nrm", nrm_tex)
+			if pine_mat != null:
+				pine_mat.set_shader_parameter("u_use_pbr_foliage", 1.0)
+				if col_tex != null:
+					pine_mat.set_shader_parameter("u_needle_detail_tex", col_tex)
+				if nrm_tex != null:
+					pine_mat.set_shader_parameter("u_needle_nrm_tex", nrm_tex)
+		"ice":
+			if col_tex != null:
+				terrain_mat.set_shader_parameter("u_ice_col", col_tex)
+			if nrm_tex != null:
+				terrain_mat.set_shader_parameter("u_ice_nrm", nrm_tex)
+			if ice_spike_mat != null:
+				ice_spike_mat.set_shader_parameter("u_use_pbr_tex", 1.0)
+				if col_tex != null:
+					ice_spike_mat.set_shader_parameter("u_pbr_col", col_tex)
+				if nrm_tex != null:
+					ice_spike_mat.set_shader_parameter("u_pbr_nrm", nrm_tex)
+				if rgh_tex != null:
+					ice_spike_mat.set_shader_parameter("u_pbr_rgh", rgh_tex)
+
+
+func reset_pbr_slot_default(slot: String) -> void:
+	var pbr_dir: String = "res://assets/textures/pbr/"
+	if slot == "cliff_and_rock":
+		reset_pbr_slot_default("cliff")
+		reset_pbr_slot_default("rock_slab")
+		return
+	var col_t: Texture2D = _load_tex(pbr_dir + slot + "_color.jpg")
+	var nrm_t: Texture2D = _load_tex(pbr_dir + slot + "_normal.jpg")
+	var rgh_t: Texture2D = _load_tex(pbr_dir + slot + "_rough.jpg")
+	apply_pbr_slot_textures(slot, col_t, nrm_t, rgh_t)
+
+
 func _load_glb_mesh(res_path: String) -> Mesh:
 	if ResourceLoader.exists(res_path):
 		var packed: Variant = load(res_path)
