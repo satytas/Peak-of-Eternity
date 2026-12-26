@@ -81,6 +81,8 @@ func set_panel_open(open: bool) -> void:
 		_refresh_toggle_labels()
 		_refresh_cache_list()
 	else:
+		if _input_edit != null and _input_edit.has_focus():
+			_input_edit.release_focus()
 		if _player != null and not _player.settings_open and _player.is_active:
 			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 	visibility_changed_custom.emit(_is_open)
@@ -112,6 +114,7 @@ func _style_btn(btn: Button, active: bool = false) -> void:
 		btn.add_theme_stylebox_override("hover", _make_btn_style(Color.html("#2e323c"), Color.html("#c49a58")))
 	btn.add_theme_stylebox_override("pressed", _make_btn_style(Color.html("#4a361a"), Color.html("#e3a84f")))
 	btn.add_theme_color_override("font_color", Color.html("#f0e9db"))
+	btn.focus_mode = Control.FOCUS_NONE
 
 
 func _build_ui() -> void:
@@ -162,7 +165,7 @@ func _build_ui() -> void:
 	hdr.add_child(close_btn)
 
 	var hint_lbl := Label.new()
-	hint_lbl.text = "Hold Left-Click outside to look · F4 / Esc to close"
+	hint_lbl.text = "Right-Click: Toggle Camera / Mouse · F4 / Esc: Close"
 	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint_lbl.add_theme_font_size_override("font_size", 11)
 	hint_lbl.add_theme_color_override("font_color", Color.html("#9c9587"))
@@ -219,6 +222,7 @@ func _build_ui() -> void:
 	vb.add_child(slot_lbl)
 
 	_slot_opt = OptionButton.new()
+	_slot_opt.focus_mode = Control.FOCUS_NONE
 	_slot_opt.fit_to_longest_item = false
 	_slot_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_slot_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -236,6 +240,7 @@ func _build_ui() -> void:
 	vb.add_child(pre_lbl)
 
 	_preset_opt = OptionButton.new()
+	_preset_opt.focus_mode = Control.FOCUS_NONE
 	_preset_opt.fit_to_longest_item = false
 	_preset_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -257,7 +262,10 @@ func _build_ui() -> void:
 	_input_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_input_edit.add_theme_font_size_override("font_size", 12)
 	_input_edit.placeholder_text = "cliff_rocks_08 or freestylized/ambientCG URL"
-	_input_edit.text_submitted.connect(func(_t: String) -> void: _on_download_apply_pressed())
+	_input_edit.text_submitted.connect(func(_t: String) -> void:
+		_input_edit.release_focus()
+		_on_download_apply_pressed()
+	)
 	vb.add_child(_input_edit)
 
 	# Action buttons
@@ -312,6 +320,7 @@ func _build_ui() -> void:
 	cache_hdr.add_child(open_dir_btn)
 
 	_cache_list = ItemList.new()
+	_cache_list.focus_mode = Control.FOCUS_NONE
 	_cache_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_cache_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_cache_list.add_theme_font_size_override("font_size", 12)

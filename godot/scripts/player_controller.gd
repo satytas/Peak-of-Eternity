@@ -98,7 +98,6 @@ var is_active: bool = false
 var has_started: bool = false
 var settings_open: bool = false
 var texture_swapper_open: bool = false
-var _swapper_cam_drag: bool = false
 var terrain_lab_open: bool = false
 
 var current_stage_idx: int = -1
@@ -527,13 +526,18 @@ func start_game() -> void:
 
 func set_texture_swapper_open(open: bool) -> void:
 	texture_swapper_open = open
-	if not open:
-		_swapper_cam_drag = false
+
+
+func _is_typing_in_ui() -> bool:
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	var fc: Control = vp.gui_get_focus_owner()
+	return fc is LineEdit or fc is TextEdit
 
 
 func pause_game() -> void:
 	is_active = false
-	_swapper_cam_drag = false
 	_car_thrust_pressed = false
 	left_pick.held = false
 	left_pick.planted = false
@@ -1169,15 +1173,21 @@ func _try_plant_pick(side_name: String, pick_obj: ClimbingGear.PickState, other_
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
-		var mb_rel := event as InputEventMouseButton
-		if mb_rel.button_index == MOUSE_BUTTON_LEFT and not mb_rel.pressed and _swapper_cam_drag:
-			_swapper_cam_drag = false
+		var mb := event as InputEventMouseButton
+		if is_active and not settings_open and texture_swapper_open and mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			var fc_rmb: Control = get_viewport().gui_get_focus_owner()
+			if fc_rmb is LineEdit or fc_rmb is TextEdit:
+				fc_rmb.release_focus()
+			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			else:
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			get_viewport().set_input_as_handled()
+			return
 		return
 
 	if event is InputEventMouseMotion:
-		var can_look_captured: bool = is_active and not settings_open and not texture_swapper_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
-		var can_look_swapper: bool = is_active and not settings_open and texture_swapper_open and _swapper_cam_drag
-		if can_look_captured or can_look_swapper:
+		if is_active and not settings_open and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			var mm := event as InputEventMouseMotion
 			var sens: float = 0.0022 * settings.mouse_sensitivity
 			yaw = wrapf(yaw - mm.relative.x * sens, -PI, PI)
@@ -1209,6 +1219,8 @@ func _input(event: InputEvent) -> void:
 		elif settings_open:
 			start_game()
 		else:
+			if texture_swapper_open:
+				texture_swapper_toggled.emit()
 			set_settings_open(true)
 		return
 
@@ -1242,7 +1254,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_active or settings_open:
+	if not is_active or settings_open or _is_typing_in_ui():
 		return
 
 	if event.is_action_pressed("toggle_car"):
@@ -1412,14 +1424,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_picks()
 
 	if texture_swapper_open:
-		if event is InputEventMouseButton:
-			var mb := event as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-				var focused_sw: Control = get_viewport().gui_get_focus_owner()
-				if focused_sw is LineEdit or focused_sw is TextEdit:
-					focused_sw.release_focus()
-				_swapper_cam_drag = true
-				return
 		return
 
 	if not in_car and event.is_action_pressed("climb_left"):
@@ -1510,13 +1514,15 @@ func _process(delta: float) -> void:
 	_prev_pz = pz
 
 	if is_active and not settings_open:
+		var typing_ui: bool = _is_typing_in_ui()
 		var key_turn_speed: float = 1.9
-		if Input.is_action_pressed("turn_left"):
-			yaw = wrapf(yaw + key_turn_speed * dt, -PI, PI)
-		if Input.is_action_pressed("turn_right"):
-			yaw = wrapf(yaw - key_turn_speed * dt, -PI, PI)
+		if not typing_ui:
+			if Input.is_action_pressed("turn_left"):
+				yaw = wrapf(yaw + key_turn_speed * dt, -PI, PI)
+			if Input.is_action_pressed("turn_right"):
+				yaw = wrapf(yaw - key_turn_speed * dt, -PI, PI)
 
-		var move_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_back", "move_forward")
+		var move_vec: Vector2 = Vector2.ZERO if typing_ui else Input.get_vector("move_left", "move_right", "move_back", "move_forward")
 		var str_dir: float = move_vec.x
 		var fwd: float = move_vec.y
 
@@ -1551,7 +1557,7 @@ func _process(delta: float) -> void:
 		aim_anchor = (not aim_anchor_dict.is_empty()) or (not rope.active and free_soil_aimed)
 
 		if in_car and rover != null:
-			var sp_ev: String = rover.update_spike_input(dt, Input.is_action_pressed("use_rope"), _car_spike_just_pressed, audio)
+			var sp_ev: String = rover.update_spike_input(dt, (not typing_ui) and Input.is_action_pressed("use_rope"), (not typing_ui) and _car_spike_just_pressed, audio)
 			_car_spike_just_pressed = false
 			if sp_ev == "deployed":
 				badge_triggered.emit("Bumper Ice-Spades Anchored (Press R to Release)" if rover.active_model_idx == VehicleMeshBuilder.MODEL_ARCTIC_EXPEDITION else "Ground Spikes Snapped Into Terrain (Press R to Release)")
@@ -1561,8 +1567,8 @@ func _process(delta: float) -> void:
 			var prev_car_yaw: float = rover.car_yaw
 			var night_factor: float = clampf((elev - b.III) / maxf(1.0, b.IV - b.III), 0.0, 1.0)
 			rover.step_car(
-				dt, time_sec, fwd, str_dir, Input.is_action_pressed("sprint"),
-				_car_thrust_pressed, Input.is_action_pressed("jump"), dev_active,
+				dt, time_sec, fwd, str_dir, (not typing_ui) and Input.is_action_pressed("sprint"),
+				(not typing_ui) and _car_thrust_pressed, (not typing_ui) and Input.is_action_pressed("jump"), dev_active,
 				storm_strength, storm_dir_x, storm_dir_z, world, audio, night_factor
 			)
 			_car_thrust_pressed = false
@@ -1591,16 +1597,17 @@ func _process(delta: float) -> void:
 			var eng_fwd: float = 0.0 if (rover.ignition_timer > 0.0 or (rover.spikes_deployed and rover.grounded)) else fwd
 			audio.update_car_engine(eng_active, rover.engine_rpm, eng_fwd, rover.boost_active, rover.is_thrusting, rover.engine_load, rover.cockpit_view, rover.max_speed_ratio, rover.boost_burn, rover.thruster_burn, rover.climb_strain, str_dir, rover.speed_mps)
 		elif dev_active and dev_fly:
-			var fly_speed: float = (45.0 if Input.is_action_pressed("sprint") else 22.0) * speed_mult
+			var fly_speed: float = (45.0 if ((not typing_ui) and Input.is_action_pressed("sprint")) else 22.0) * speed_mult
 			var cos_p: float = cos(pitch)
 			var look_x: float = fx * cos_p
 			var look_y: float = sin(pitch)
 			var look_z: float = fz * cos_p
 			var up_in: float = 0.0
-			if Input.is_action_pressed("jump"):
-				up_in += 1.0
-			if Input.is_action_pressed("crouch"):
-				up_in -= 1.0
+			if not typing_ui:
+				if Input.is_action_pressed("jump"):
+					up_in += 1.0
+				if Input.is_action_pressed("crouch"):
+					up_in -= 1.0
 
 			px += (look_x * fwd + rx * str_dir) * fly_speed * dt
 			py += (look_y * fwd + up_in) * fly_speed * dt
@@ -1618,7 +1625,7 @@ func _process(delta: float) -> void:
 			var ground_ny: float = float(cur_ground["ny"])
 			var on_walkable: bool = standing_on_obstacle or (ground_ny >= MAX_WALK_NY)
 			var on_restable: bool = grounded and (standing_on_obstacle or ground_ny >= 0.54)
-			var is_crouching: bool = Input.is_action_pressed("crouch")
+			var is_crouching: bool = (not typing_ui) and Input.is_action_pressed("crouch")
 			var l_active: bool = left_pick.planted and left_stamina > 0.0
 			var r_active: bool = right_pick.planted and right_stamina > 0.0
 			var any_pick_planted: bool = l_active or r_active
