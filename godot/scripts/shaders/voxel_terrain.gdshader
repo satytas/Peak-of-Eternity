@@ -130,18 +130,18 @@ float s1_fbm(vec2 p) {
 	return v / 0.945;
 }
 
-// Shared precision-safe deeply meandering Stage I -> II treeline border (1:1 identical across GLSL, GDScript & terrain!)
-// Extends ~16%..31% into lower Stage II valleys while steep rock ribs stay crisp bare granite
+// Shared precision-safe sweeping Stage I -> II treeline border (1:1 identical across GLSL, GDScript & terrain!)
+// Smoothly sweeps ~22%..52% into lower Stage II valleys with broad wrapping S-curved arms & ZERO hollow bare holes
 float stage1_treeline_limit(vec2 xz, float stage2_y, float stage3_y) {
 	float s2_span = max(200.0, stage3_y - stage2_y);
-	float wx = xz.x + sin(xz.y * 0.0020 + 1.1) * 260.0 + cos(xz.x * 0.0015 - 0.8) * 180.0;
-	float wz = xz.y + cos(xz.x * 0.0019 - 0.7) * 260.0 + sin(xz.y * 0.0016 + 1.4) * 150.0;
-	float w1 = sin(wx * 0.0028 + wz * 0.0017 + 0.6) * 0.5 + 0.5;
-	float w2 = cos(wx * 0.0054 - wz * 0.0044 + 2.0) * 0.5 + 0.5;
-	float w3 = sin(wx * 0.0115 + wz * 0.0095 - 1.3) * 0.5 + 0.5;
-	float blend = w1 * 0.54 + w2 * 0.30 + w3 * 0.16;
+	float ux = xz.x + sin(xz.y * 0.00105 + 1.1) * 380.0 + cos(xz.x * 0.00085 - 0.7) * 190.0;
+	float uz = xz.y + cos(xz.x * 0.00100 - 0.6) * 260.0 + sin(xz.y * 0.00095 + 1.4) * 140.0;
+	float w1 = sin(ux * 0.0022 + uz * 0.0007 + 0.6) * 0.5 + 0.5;
+	float w2 = cos(ux * 0.0044 - uz * 0.0018 + 2.0) * 0.5 + 0.5;
+	float w3 = sin(ux * 0.0088 + uz * 0.0042 - 1.3) * 0.5 + 0.5;
+	float blend = w1 * 0.56 + w2 * 0.30 + w3 * 0.14;
 	float wave_t = smoothstep(0.14, 0.86, blend);
-	return stage2_y + mix(s2_span * 0.16, s2_span * 0.31, wave_t);
+	return stage2_y + mix(s2_span * 0.22, s2_span * 0.52, wave_t);
 }
 
 // Deeply meandering Stage II -> III and Stage III -> IV biome borders (matches voxel_mountain_gen.gd 1:1!)
@@ -284,7 +284,7 @@ void fragment() {
 
 	// STAGE I: Preserved v0.66 alpine meadow & winding dirt trails + long, organic Stage I -> II transition
 	// (gradual green -> golden-heather -> warm brown earth -> weathered scree -> alpine granite; zero trees on stone!)
-	float s2_tl_ceil = g_stage2_y + max(200.0, g_stage3_y - g_stage2_y) * 0.36 + 220.0;
+	float s2_tl_ceil = g_stage2_y + max(200.0, g_stage3_y - g_stage2_y) * 0.58 + 220.0;
 	if (cp.y < s2_tl_ceil) {
 		float tl_limit = stage1_treeline_limit(cp.xz, g_stage2_y, g_stage3_y);
 		float fbm_edge = s1_fbm(cp.xz * 0.024 + vec2(4.1, -7.3));

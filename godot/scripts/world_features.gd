@@ -986,14 +986,14 @@ static func _shader_noise2d(px: float, py: float) -> float:
 # Exact 1:1 bit-consistent mirror of stage1_treeline_limit() in voxel_terrain.gdshader
 static func stage1_treeline_limit(wx: float, wz: float, stage2_y: float, stage3_y: float = 1600.0) -> float:
 	var s2_span: float = maxf(200.0, stage3_y - stage2_y)
-	var dwx: float = wx + sin(wz * 0.0020 + 1.1) * 260.0 + cos(wx * 0.0015 - 0.8) * 180.0
-	var dwz: float = wz + cos(wx * 0.0019 - 0.7) * 260.0 + sin(wz * 0.0016 + 1.4) * 150.0
-	var w1: float = sin(dwx * 0.0028 + dwz * 0.0017 + 0.6) * 0.5 + 0.5
-	var w2: float = cos(dwx * 0.0054 - dwz * 0.0044 + 2.0) * 0.5 + 0.5
-	var w3: float = sin(dwx * 0.0115 + dwz * 0.0095 - 1.3) * 0.5 + 0.5
-	var blend: float = w1 * 0.54 + w2 * 0.30 + w3 * 0.16
+	var ux: float = wx + sin(wz * 0.00105 + 1.1) * 380.0 + cos(wx * 0.00085 - 0.7) * 190.0
+	var uz: float = wz + cos(wx * 0.00100 - 0.6) * 260.0 + sin(wz * 0.00095 + 1.4) * 140.0
+	var w1: float = sin(ux * 0.0022 + uz * 0.0007 + 0.6) * 0.5 + 0.5
+	var w2: float = cos(ux * 0.0044 - uz * 0.0018 + 2.0) * 0.5 + 0.5
+	var w3: float = sin(ux * 0.0088 + uz * 0.0042 - 1.3) * 0.5 + 0.5
+	var blend: float = w1 * 0.56 + w2 * 0.30 + w3 * 0.14
 	var wave_t: float = AscentMath.smoothstep_val(0.14, 0.86, blend)
-	return stage2_y + lerpf(s2_span * 0.16, s2_span * 0.31, wave_t)
+	return stage2_y + lerpf(s2_span * 0.22, s2_span * 0.52, wave_t)
 
 
 # Exact 1:1 mirror of stage1_trail_metrics().x in voxel_terrain.gdshader
@@ -1084,8 +1084,18 @@ static func populate_voxel_chunk_features(
 	var patch_z0: float = 0.0
 	var patch_vs: float = 2.25
 	var patch_inv_vs: float = 1.0 / patch_vs
+	# Deterministic 2x2 macro-cell sub-cell jitter to break checkerboard rock grid regularity
+	var macro_x: int = chunk_x >> 1
+	var macro_z: int = chunk_z >> 1
+	var macro_h: int = absi(hash(Vector2i(macro_x * 92821 + 17, macro_z * 68917 + 31)))
+	var pick_a: int = macro_h & 3
+	var pick_b: int = (pick_a + 1 + ((macro_h >> 2) % 3)) & 3
+	var local_sub: int = (chunk_x & 1) | ((chunk_z & 1) << 1)
+	var is_block_a_cell: bool = (local_sub == pick_a)
+	var is_block_b_cell: bool = (local_sub == pick_b)
+
 	if use_patch:
-		var is_macro_rock_cell: bool = (not far_trees_only) and y_max_est >= b.II + 35.0 and y_min_est < b.IV - 45.0 and ((chunk_x & 1) == (chunk_z & 1))
+		var is_macro_rock_cell: bool = (not far_trees_only) and y_max_est >= b.II + 35.0 and y_min_est < b.IV - 45.0 and (is_block_a_cell or is_block_b_cell)
 		var pad_m: float = 28.0 if is_macro_rock_cell else 11.0
 		var ox_c: int = int(floorf((x_start - pad_m) * patch_inv_vs))
 		var oz_c: int = int(floorf((z_start - pad_m) * patch_inv_vs))
@@ -1119,7 +1129,7 @@ static func populate_voxel_chunk_features(
 	var tussock_xforms: Array[Transform3D] = []
 	var log_xforms: Array[Transform3D] = []
 	var boulder_xforms: Array[Array] = [[], [], [], [], [], [], [], [], []]
-	var alpine_rock_xforms: Array[Array] = [[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []]
+	var alpine_rock_xforms: Array[Array] = [[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], []]
 	var ice_spike_xforms: Array[Array] = [[], []]
 	var extra_prop_xforms: Array[Array] = [[], [], [], [], [], [], [], [], [], [], [], [], [], []]
 	var flag_pole_xforms: Array[Transform3D] = []
@@ -1129,10 +1139,10 @@ static func populate_voxel_chunk_features(
 	var fissure_norms := PackedVector3Array()
 	var fissure_uvs := PackedVector2Array()
 
-	var s2_ext_max: float = maxf(200.0, b.III - b.II) * 0.34 + 60.0
+	var s2_ext_max: float = maxf(200.0, b.III - b.II) * 0.55 + 60.0
 	var forest_ceil_y: float = b.II + s2_ext_max
 
-	# Stage I Cold Alpine Conifer Forest (1:1 synced with voxel_terrain.gdshader treeline; extends organically ~25%-30% into flat Stage II valleys!)
+	# Stage I Cold Alpine Conifer Forest (1:1 synced with voxel_terrain.gdshader treeline; sweeps smoothly up to ~50% of Stage II!)
 	if y_max_est >= -80.0 and y_min_est < forest_ceil_y + 40.0:
 		for _i in 28:
 			var tx: float = x_start + rng.randf() * chunk_w
@@ -1144,7 +1154,7 @@ static func populate_voxel_chunk_features(
 				continue
 			var t_norm: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, tx, tz) if use_patch else vg.eval_normal(tx, ty, tz)
 			var s2_ext_t: float = AscentMath.smoothstep_val(b.II - 16.0, b.II + 90.0, ty)
-			var min_tree_ny: float = lerpf(0.74, 0.83, s2_ext_t)
+			var min_tree_ny: float = lerpf(0.74, 0.81, s2_ext_t)
 			if t_norm.y < min_tree_ny:
 				continue
 			var tl_limit: float = stage1_treeline_limit(tx, tz, b.II, b.III)
@@ -1158,7 +1168,7 @@ static func populate_voxel_chunk_features(
 			elif ty > b.II:
 				var s2_alt_t: float = clampf((ty - b.II) / maxf(1.0, forest_ceil_y - b.II), 0.0, 1.0)
 				var grove_n: float = _shader_noise2d(tx * 0.011 + 2.3, tz * 0.011 - 4.7)
-				tree_prob *= lerpf(0.92, 0.48, s2_alt_t) * lerpf(0.65, 1.25, grove_n)
+				tree_prob *= lerpf(0.96, 0.68, s2_alt_t) * lerpf(0.82, 1.22, grove_n)
 			if rng.randf() > tree_prob:
 				continue
 			if sqrt(tx * tx + (tz - spawn_z) * (tz - spawn_z)) < 16.0:
@@ -1168,7 +1178,7 @@ static func populate_voxel_chunk_features(
 			# so NO isolated tree ever spawns inside a bare grey stone pocket or cliff rim!
 			if above_tl > -38.0 or ty > b.II:
 				var stone_pocket: bool = false
-				var min_ring_ny: float = lerpf(0.62, 0.78, s2_ext_t)
+				var min_ring_ny: float = lerpf(0.62, 0.74, s2_ext_t)
 				for ring_off in [Vector2(8.0, 0.0), Vector2(-8.0, 0.0), Vector2(0.0, 8.0), Vector2(0.0, -8.0)]:
 					var rx_c: float = tx + ring_off.x
 					var rz_c: float = tz + ring_off.y
@@ -1281,7 +1291,7 @@ static func populate_voxel_chunk_features(
 
 			var slope_up: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, gx, gz) if use_patch else vg.eval_normal(gx, gy, gz, 0.55)
 			var g_ext_t: float = AscentMath.smoothstep_val(b.II - 16.0, b.II + 90.0, gy)
-			if slope_up.y < lerpf(0.72, 0.81, g_ext_t):
+			if slope_up.y < lerpf(0.72, 0.80, g_ext_t):
 				continue
 			var g_tl: float = stage1_treeline_limit(gx, gz, b.II, b.III)
 			var g_above: float = (gy - (slope_up.y - 0.80) * 34.0 + maxf(0.0, 0.84 - slope_up.y) * 180.0 * g_ext_t) - g_tl
@@ -1290,7 +1300,7 @@ static func populate_voxel_chunk_features(
 			var grass_prob: float = 1.0 - AscentMath.smoothstep_val(-24.0, -2.0, g_above)
 			if gy < b.II - 58.0:
 				grass_prob = maxf(grass_prob, 0.94)
-			grass_prob *= lerpf(1.0, 0.65, g_ext_t)
+			grass_prob *= lerpf(1.0, 0.72, g_ext_t)
 			if rng.randf() > grass_prob:
 				continue
 
@@ -1441,7 +1451,7 @@ static func populate_voxel_chunk_features(
 	# (A) Even checkerboard cells (even, even): Strongly prefers the TOE/FOOT of rising hills & mountainsides
 	#     with 4 irregular, asymmetric, directional layouts so boulders spill organically away from hills.
 	#     Open flat surfaces stay mostly clean (rare solitary rock or rock+spall pair only — NEVER big stamped islands).
-	if y_max_est >= b.II + 35.0 and y_min_est < b.IV - 45.0 and (chunk_x & 1) == 0 and (chunk_z & 1) == 0:
+	if y_max_est >= b.II + 35.0 and y_min_est < b.IV - 45.0 and is_block_a_cell:
 		var best_hf_score: float = -999.0
 		var hf_x: float = 0.0
 		var hf_y: float = -INF
@@ -1657,7 +1667,7 @@ static func populate_voxel_chunk_features(
 				var above_tl_b: float = (my - (m_norm.y - 0.80) * 34.0 + maxf(0.0, 0.84 - m_norm.y) * 180.0 * b_ext_t) - stage1_treeline_limit(mx, mz, b.II, b.III)
 				var rz_fl_check: float = _shader_noise2d(mx * 0.0052 + 3.1, mz * 0.0052 - 2.4)
 				if above_tl_b > -14.0 and usable_depth >= 12.0 and usable_span >= 18.0 and rz_fl_check >= 0.54 and rng.randf() < (0.45 if is_s3 else 0.72):
-					var fl_pool: Array[int] = [13, 14, 15, 16, 10, 5]
+					var fl_pool: Array[int] = [13, 14, 15, 16, 19, 21, 10, 5]
 					var fl_var: int = fl_pool[rng.randi_range(0, fl_pool.size() - 1)] if rng.randf() < 0.90 else 2
 					var fl_sc: float = rng.randf_range(0.76, 1.14)
 					# Perimeter ground-fit guard
@@ -1693,7 +1703,7 @@ static func populate_voxel_chunk_features(
 						base_anchor_sc = fl_sc
 						placed_hero_ok = true
 			else:
-				# 3) Size & rock-count directly scaled from measured available space! Heavily favors wide & square-wide slabs (~85%)!
+				# 3) Size & rock-count directly scaled from measured available space! Heavily favors wide & square-wide slabs (~88%)!
 				var space_tier: int = 2 # 0 = tight saddle, 1 = medium shelf, 2 = wide open foot
 				if usable_span < 10.0 or usable_depth < 5.0:
 					space_tier = 0
@@ -1704,23 +1714,24 @@ static func populate_voxel_chunk_features(
 				var h_sc: float = 1.0
 				if space_tier == 0:
 					# Tight narrow saddle: compact single square-wide block (zero oversized sprawl!)
-					if rng.randf() < 0.65:
+					if rng.randf() < 0.60:
 						h_var = 17
 						h_sc = rng.randf_range(0.88, 1.25)
 					else:
-						h_var = 13 if rng.randf() < 0.55 else 5
+						var tight_pool: Array[int] = [13, 21, 5]
+						h_var = tight_pool[rng.randi_range(0, tight_pool.size() - 1)]
 						h_sc = rng.randf_range(0.52, 0.72)
 				elif space_tier == 1:
-					if rng.randf() < 0.85:
-						var mid_pool: Array[int] = [13, 14, 15, 16, 10, 5, 17]
+					if rng.randf() < 0.88:
+						var mid_pool: Array[int] = [13, 14, 15, 16, 19, 21, 10, 5, 17]
 						h_var = mid_pool[rng.randi_range(0, mid_pool.size() - 1)]
 						h_sc = rng.randf_range(1.05, 1.40) if h_var == 17 else rng.randf_range(0.78, 1.16)
 					else:
 						h_var = 1 if rng.randf() < 0.50 else 2
 						h_sc = rng.randf_range(0.78, 1.12)
 				else:
-					if rng.randf() < 0.85:
-						var wide_pool: Array[int] = [13, 14, 15, 16, 10, 5]
+					if rng.randf() < 0.88:
+						var wide_pool: Array[int] = [13, 14, 15, 16, 18, 19, 21, 10, 5]
 						h_var = wide_pool[rng.randi_range(0, wide_pool.size() - 1)]
 					else:
 						h_var = 1 if rng.randf() < 0.50 else 2
@@ -1769,12 +1780,16 @@ static func populate_voxel_chunk_features(
 					var layout_type: int = 2
 					if space_tier == 0:
 						layout_type = 2 # Solitary monumental block in tight saddles
-					elif layout_roll < 0.45:
-						layout_type = 0 # Interlocking Wide Bedrock Shelf (1-2 tightly flanking square partners)
-					elif layout_roll < 0.80:
-						layout_type = 1 # Stepped Twin-Terrace Hill Hugger (1 large partner + optional 1 tight shoulder)
+					elif layout_roll < 0.35:
+						layout_type = 0 # Style 0: Broad Hill-Hugging Ledge Complex
+					elif layout_roll < 0.65:
+						layout_type = 1 # Style 1: Stepped Twin-Block Outcrop
+					elif layout_roll < 0.90:
+						layout_type = 2 # Style 2: Solitary Monumental Slab
+					elif best_concavity >= 0.25:
+						layout_type = 3 # Style 3: Concave Bowl Bastion
 					else:
-						layout_type = 2 # Solitary Monumental Slab
+						layout_type = 2
 
 					if layout_type == 0:
 						# Interlocking Wide Bedrock Shelf: 1-2 tightly tucked square-wide partner blocks along contour
@@ -1789,7 +1804,7 @@ static func populate_voxel_chunk_features(
 							var s_avail: float = space_right if p_side > 0.0 else space_left
 							if s_avail < 8.0:
 								continue
-							var c_off: float = clampf(p_side * rng.randf_range(7.5, minf(14.5, s_avail - 2.0)), c_min, c_max)
+							var c_off: float = clampf(p_side * rng.randf_range(7.5, minf(14.0, s_avail - 2.0)), c_min, c_max)
 							var a_off: float = rng.randf_range(-1.2, minf(2.8, a_max))
 							var px_b: float = mx + contour_dir.x * c_off + away_dir.x * a_off
 							var pz_b: float = mz + contour_dir.y * c_off + away_dir.y * a_off
@@ -1806,11 +1821,11 @@ static func populate_voxel_chunk_features(
 							var pr_b: Vector3 = pu_b.cross(pf_b).normalized()
 							var p_var: int = 17
 							var p_sc: float = rng.randf_range(0.85, 1.30)
-							if space_tier == 2 and rng.randf() < 0.48:
-								var slab_partners: Array[int] = [5, 13, 14]
+							if space_tier == 2 and rng.randf() < 0.50:
+								var slab_partners: Array[int] = [5, 13, 15, 21]
 								p_var = slab_partners[rng.randi_range(0, slab_partners.size() - 1)]
 								p_sc = rng.randf_range(0.55, 0.72)
-							var p_rot := Basis(pr_b, pu_b, pf_b).rotated(pu_b, rng.randf_range(-0.38, 0.38))
+							var p_rot := Basis(pr_b, pu_b, pf_b).rotated(pu_b, rng.randf_range(-0.32, 0.32))
 							var p_svec := Vector3(p_sc * rng.randf_range(0.92, 1.18), p_sc * rng.randf_range(0.72, 1.00), p_sc * rng.randf_range(0.92, 1.16))
 							alpine_rock_xforms[p_var].append(Transform3D(p_rot.scaled(p_svec), Vector3(px_b, py_b - 0.34 * p_sc, pz_b)))
 							obstacles.append(ObstacleData.new(px_b, py_b, pz_b, (3.8 if p_var == 17 else 5.8) * p_sc, py_b + 3.2 * p_sc))
@@ -1857,10 +1872,10 @@ static func populate_voxel_chunk_features(
 									var tr_t: Vector3 = tu_t.cross(tf_v).normalized()
 									var t_var: int = 17
 									var t_sc: float = rng.randf_range(1.05, 1.45)
-									if rng.randf() < 0.52:
-										var tp_pool: Array[int] = [5, 13, 15]
+									if rng.randf() < 0.54:
+										var tp_pool: Array[int] = [5, 13, 15, 19]
 										t_var = tp_pool[rng.randi_range(0, tp_pool.size() - 1)]
-										t_sc = rng.randf_range(0.62, 0.82)
+										t_sc = rng.randf_range(0.62, 0.80)
 									var t_rot := Basis(tr_t, tu_t, tf_v).rotated(tu_t, rng.randf_range(-0.32, 0.32))
 									var t_svec := Vector3(t_sc * rng.randf_range(0.92, 1.18), t_sc * rng.randf_range(0.70, 0.96), t_sc * rng.randf_range(0.92, 1.16))
 									alpine_rock_xforms[t_var].append(Transform3D(t_rot.scaled(t_svec), Vector3(tx_t, ty_t - 0.34 * t_sc, tz_t)))
@@ -1885,6 +1900,32 @@ static func populate_voxel_chunk_features(
 										var o_sc: float = rng.randf_range(0.58, 0.78)
 										var o_rot := Basis(or_t, ou_t, of_t).rotated(ou_t, rng.randf_range(-0.34, 0.34))
 										alpine_rock_xforms[17].append(Transform3D(o_rot.scaled(Vector3(o_sc * 1.12, o_sc * 0.82, o_sc * 1.06)), Vector3(ox_t, oy_t - 0.30 * o_sc, oz_t)))
+
+					elif layout_type == 3:
+						# Style 3: Concave Bowl Bastion — low broad apron slab nestled beside the hero's lower flank
+						var cb_sign: float = 1.0 if space_right >= space_left else -1.0
+						var cb_avail: float = space_right if cb_sign > 0.0 else space_left
+						if cb_avail >= 8.5:
+							var cb_c: float = clampf(cb_sign * rng.randf_range(7.5, minf(12.5, cb_avail - 2.0)), c_min, c_max)
+							var cb_a: float = rng.randf_range(0.5, minf(3.5, a_max))
+							var bx_c: float = mx + contour_dir.x * cb_c + away_dir.x * cb_a
+							var bz_c: float = mz + contour_dir.y * cb_c + away_dir.y * cb_a
+							var by_c: float = _sample_patch_y(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, bx_c, bz_c) if use_patch else vg.find_surface_y_at(bx_c, bz_c, my)
+							if absf(by_c - my) <= 4.5:
+								var bn_c: Vector3 = _sample_patch_normal(patch_h, patch_w, patch_d, patch_x0, patch_z0, patch_inv_vs, bx_c, bz_c) if use_patch else vg.eval_normal(bx_c, by_c, bz_c)
+								if bn_c.y >= min_scatter_ny:
+									var bu_c: Vector3 = Vector3.UP.lerp(bn_c, 0.82).normalized()
+									var bf_c: Vector3 = cross_slope.cross(bu_c).normalized()
+									if bf_c.length_squared() < 0.01:
+										bf_c = Vector3.FORWARD
+									var br_c: Vector3 = bu_c.cross(bf_c).normalized()
+									var cb_roll: float = rng.randf()
+									var cb_var: int = 10 if cb_roll < 0.34 else (15 if cb_roll < 0.68 else 17)
+									var cb_sc: float = rng.randf_range(0.95, 1.25) if cb_var == 17 else rng.randf_range(0.62, 0.80)
+									var cb_rot := Basis(br_c, bu_c, bf_c).rotated(bu_c, rng.randf_range(-0.28, 0.28))
+									var cb_svec := Vector3(cb_sc * rng.randf_range(0.96, 1.20), cb_sc * rng.randf_range(0.68, 0.90), cb_sc * rng.randf_range(0.94, 1.16))
+									alpine_rock_xforms[cb_var].append(Transform3D(cb_rot.scaled(cb_svec), Vector3(bx_c, by_c - 0.34 * cb_sc, bz_c)))
+									obstacles.append(ObstacleData.new(bx_c, by_c, bz_c, (3.8 if cb_var == 17 else 5.8) * cb_sc, by_c + 2.8 * cb_sc))
 
 			# === SHELTERED LIVING MOUNTAIN DETAILS (Stage II hill-foot micro-habitats ONLY — skip on rare flat-bench stones!) ===
 			if placed_hero_ok and site_is_hillfoot and (not is_s3):
@@ -1942,7 +1983,7 @@ static func populate_voxel_chunk_features(
 
 	# (B) Odd checkerboard cells (odd, odd): TALL-MOUNTAINSIDE BEDROCK BUTTRESSES & RIBS!
 	#     Strictly locked to flanks of REAL tall mountains (y_up22 - cy_s >= 11.5m), NEVER small hillocks or crests!
-	if y_max_est >= b.II + 55.0 and y_min_est < b.IV - 55.0 and (chunk_x & 1) == 1 and (chunk_z & 1) == 1:
+	if y_max_est >= b.II + 55.0 and y_min_est < b.IV - 55.0 and is_block_b_cell:
 		var best_sl_err: float = 999.0
 		var sx_o: float = 0.0
 		var sy_o: float = -INF
@@ -1993,9 +2034,9 @@ static func populate_voxel_chunk_features(
 				var up_s: Vector3 = Vector3.UP.lerp(sn_o, 0.24).normalized()
 				var right_s: Vector3 = up_s.cross(fwd_s).normalized()
 				fwd_s = right_s.cross(up_s).normalized()
-				# 65% new tall hillside buttresses (11, 12), 35% broad slope outcrops (7, 8)
+				# 42% new wide square hillside bastion (20), 38% tall hillside buttresses (11, 12), 20% broad slope outcrops (7, 8)
 				var sl_roll: float = rng.randf()
-				var sl_var: int = 11 if sl_roll < 0.34 else (12 if sl_roll < 0.65 else (7 if sl_roll < 0.83 else 8))
+				var sl_var: int = 20 if sl_roll < 0.42 else (11 if sl_roll < 0.61 else (12 if sl_roll < 0.80 else (7 if sl_roll < 0.90 else 8)))
 				var sl_sc: float = rng.randf_range(0.82, 1.25)
 				var sl_rot := Basis(right_s, up_s, fwd_s).rotated(up_s, rng.randf_range(-0.16, 0.16))
 				var sl_svec := Vector3(sl_sc * rng.randf_range(0.95, 1.22), sl_sc * rng.randf_range(0.88, 1.14), sl_sc * rng.randf_range(0.95, 1.18))

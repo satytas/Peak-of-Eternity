@@ -107,14 +107,14 @@ float s1_fbm(vec2 p) {
 
 float stage1_treeline_limit(vec2 xz, float stage2_y, float stage3_y) {
 	float s2_span = max(200.0, stage3_y - stage2_y);
-	float wx = xz.x + sin(xz.y * 0.0020 + 1.1) * 260.0 + cos(xz.x * 0.0015 - 0.8) * 180.0;
-	float wz = xz.y + cos(xz.x * 0.0019 - 0.7) * 260.0 + sin(xz.y * 0.0016 + 1.4) * 150.0;
-	float w1 = sin(wx * 0.0028 + wz * 0.0017 + 0.6) * 0.5 + 0.5;
-	float w2 = cos(wx * 0.0054 - wz * 0.0044 + 2.0) * 0.5 + 0.5;
-	float w3 = sin(wx * 0.0115 + wz * 0.0095 - 1.3) * 0.5 + 0.5;
-	float blend = w1 * 0.54 + w2 * 0.30 + w3 * 0.16;
+	float ux = xz.x + sin(xz.y * 0.00105 + 1.1) * 380.0 + cos(xz.x * 0.00085 - 0.7) * 190.0;
+	float uz = xz.y + cos(xz.x * 0.00100 - 0.6) * 260.0 + sin(xz.y * 0.00095 + 1.4) * 140.0;
+	float w1 = sin(ux * 0.0022 + uz * 0.0007 + 0.6) * 0.5 + 0.5;
+	float w2 = cos(ux * 0.0044 - uz * 0.0018 + 2.0) * 0.5 + 0.5;
+	float w3 = sin(ux * 0.0088 + uz * 0.0042 - 1.3) * 0.5 + 0.5;
+	float blend = w1 * 0.56 + w2 * 0.30 + w3 * 0.14;
 	float wave_t = smoothstep(0.14, 0.86, blend);
-	return stage2_y + mix(s2_span * 0.16, s2_span * 0.31, wave_t);
+	return stage2_y + mix(s2_span * 0.22, s2_span * 0.52, wave_t);
 }
 
 float stage_border_warp(vec2 xz, float phase, float amp) {
@@ -296,7 +296,7 @@ void fragment() {
 		float melt_lo = mix(0.22, 0.14, snow_on_ground);
 		float base_melt = smoothstep(melt_lo, 0.88, melt_raw + (melt_n - 0.5) * 0.30 + snow_on_ground * wind_aspect * 0.16);
 		vec3 ground_col = mix(scree_rock, snow_col, snow_on_ground);
-		float s2_tl_ceil = g_stage2_y + max(200.0, g_stage3_y - g_stage2_y) * 0.36 + 120.0;
+		float s2_tl_ceil = g_stage2_y + max(200.0, g_stage3_y - g_stage2_y) * 0.58 + 120.0;
 		if (cp.y < s2_tl_ceil && snow_on_ground < 0.05) {
 			float tl_lim_r = stage1_treeline_limit(cp.xz, g_stage2_y, g_stage3_y);
 			float fbm_e_r = s1_fbm(cp.xz * 0.024 + vec2(4.1, -7.3));
