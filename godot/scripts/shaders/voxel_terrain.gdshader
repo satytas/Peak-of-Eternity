@@ -131,14 +131,17 @@ float s1_fbm(vec2 p) {
 }
 
 // Shared precision-safe deeply meandering Stage I -> II treeline border (1:1 identical across GLSL, GDScript & terrain!)
-float stage1_treeline_limit(vec2 xz, float stage2_y) {
-	float wx = xz.x + sin(xz.y * 0.0024 + 1.1) * 210.0 + cos(xz.x * 0.0017 - 0.8) * 140.0;
-	float wz = xz.y + cos(xz.x * 0.0022 - 0.7) * 210.0 + sin(xz.y * 0.0019 + 1.4) * 120.0;
-	float w1 = sin(wx * 0.0036 + wz * 0.0021 + 0.6) * 0.5 + 0.5;
-	float w2 = cos(wx * 0.0064 - wz * 0.0052 + 2.0) * 0.5 + 0.5;
-	float w3 = sin(wx * 0.0135 + wz * 0.0110 - 1.3) * 0.5 + 0.5;
-	float blend = w1 * 0.52 + w2 * 0.32 + w3 * 0.16;
-	return stage2_y + (smoothstep(0.14, 0.86, blend) - 0.35) * 96.0;
+// Extends ~16%..31% into lower Stage II valleys while steep rock ribs stay crisp bare granite
+float stage1_treeline_limit(vec2 xz, float stage2_y, float stage3_y) {
+	float s2_span = max(200.0, stage3_y - stage2_y);
+	float wx = xz.x + sin(xz.y * 0.0020 + 1.1) * 260.0 + cos(xz.x * 0.0015 - 0.8) * 180.0;
+	float wz = xz.y + cos(xz.x * 0.0019 - 0.7) * 260.0 + sin(xz.y * 0.0016 + 1.4) * 150.0;
+	float w1 = sin(wx * 0.0028 + wz * 0.0017 + 0.6) * 0.5 + 0.5;
+	float w2 = cos(wx * 0.0054 - wz * 0.0044 + 2.0) * 0.5 + 0.5;
+	float w3 = sin(wx * 0.0115 + wz * 0.0095 - 1.3) * 0.5 + 0.5;
+	float blend = w1 * 0.54 + w2 * 0.30 + w3 * 0.16;
+	float wave_t = smoothstep(0.14, 0.86, blend);
+	return stage2_y + mix(s2_span * 0.16, s2_span * 0.31, wave_t);
 }
 
 // Deeply meandering Stage II -> III and Stage III -> IV biome borders (matches voxel_mountain_gen.gd 1:1!)
@@ -281,19 +284,21 @@ void fragment() {
 
 	// STAGE I: Preserved v0.66 alpine meadow & winding dirt trails + long, organic Stage I -> II transition
 	// (gradual green -> golden-heather -> warm brown earth -> weathered scree -> alpine granite; zero trees on stone!)
-	if (cp.y < g_stage2_y + 280.0) {
-		float tl_limit = stage1_treeline_limit(cp.xz, g_stage2_y);
+	float s2_tl_ceil = g_stage2_y + max(200.0, g_stage3_y - g_stage2_y) * 0.36 + 220.0;
+	if (cp.y < s2_tl_ceil) {
+		float tl_limit = stage1_treeline_limit(cp.xz, g_stage2_y, g_stage3_y);
 		float fbm_edge = s1_fbm(cp.xz * 0.024 + vec2(4.1, -7.3));
 		float fbm_detail = s1_fbm(cp.xz * 0.068 + vec2(-8.3, 5.9));
 		float edge_jit = (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0;
 
 		// Slope-driven geological treeline: flat benches & valleys carry turf/soil higher while steep rock ribs emerge first
-		float eff_y = cp.y - (ny - 0.80) * 34.0;
+		float s2_ext_t = smoothstep(g_stage2_y - 16.0, g_stage2_y + 90.0, cp.y);
+		float eff_y = cp.y - (ny - 0.80) * 34.0 + max(0.0, 0.84 - ny) * 180.0 * s2_ext_t;
 		float above_tl = eff_y - tl_limit + edge_jit;
 
 		float core_s1 = 1.0 - smoothstep(g_stage2_y - 58.0, g_stage2_y - 40.0, cp.y);
-		float walk_slope = smoothstep(0.42, 0.70, ny);
-		float earth_slope = smoothstep(0.28, 0.62, ny);
+		float walk_slope = smoothstep(mix(0.42, 0.72, s2_ext_t), mix(0.70, 0.85, s2_ext_t), ny);
+		float earth_slope = smoothstep(mix(0.28, 0.60, s2_ext_t), mix(0.62, 0.79, s2_ext_t), ny);
 
 		// 0) Wide warm-dusty foothill patina on lower Stage II stone shelves so brown earth dissolves long and naturally into granite
 		float foothill_warm = (1.0 - smoothstep(24.0, 165.0, above_tl + (fbm_edge - 0.5) * 28.0))
@@ -339,7 +344,7 @@ void fragment() {
 			meadow_col = meadow_col * 0.94 + (grain_n - 0.5) * 0.016;
 
 			// Gradual subalpine shift toward olive-sedge & warm russet-heather across the upper treeline belt
-			float subalpine_t = smoothstep(-24.0, 14.0, above_tl) * (1.0 - core_s1);
+			float subalpine_t = smoothstep(-48.0, 14.0, above_tl) * (1.0 - core_s1);
 			vec3 subalpine_turf = mix(frosted_sedge * 0.88, alpine_heather, 0.36 + 0.44 * fbm_detail);
 			meadow_col = mix(meadow_col, subalpine_turf, subalpine_t * 0.72);
 

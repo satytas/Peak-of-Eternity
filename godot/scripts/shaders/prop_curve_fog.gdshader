@@ -105,6 +105,18 @@ float s1_fbm(vec2 p) {
 	return v / 0.945;
 }
 
+float stage1_treeline_limit(vec2 xz, float stage2_y, float stage3_y) {
+	float s2_span = max(200.0, stage3_y - stage2_y);
+	float wx = xz.x + sin(xz.y * 0.0020 + 1.1) * 260.0 + cos(xz.x * 0.0015 - 0.8) * 180.0;
+	float wz = xz.y + cos(xz.x * 0.0019 - 0.7) * 260.0 + sin(xz.y * 0.0016 + 1.4) * 150.0;
+	float w1 = sin(wx * 0.0028 + wz * 0.0017 + 0.6) * 0.5 + 0.5;
+	float w2 = cos(wx * 0.0054 - wz * 0.0044 + 2.0) * 0.5 + 0.5;
+	float w3 = sin(wx * 0.0115 + wz * 0.0095 - 1.3) * 0.5 + 0.5;
+	float blend = w1 * 0.54 + w2 * 0.30 + w3 * 0.16;
+	float wave_t = smoothstep(0.14, 0.86, blend);
+	return stage2_y + mix(s2_span * 0.16, s2_span * 0.31, wave_t);
+}
+
 float stage_border_warp(vec2 xz, float phase, float amp) {
 	float wx = xz.x + sin(xz.y * 0.0016 + phase) * 340.0 + cos(xz.x * 0.0013 - phase * 0.7) * 220.0;
 	float wz = xz.y + cos(xz.x * 0.0015 - phase * 0.5) * 340.0 + sin(xz.y * 0.0014 + phase * 1.1) * 190.0;
@@ -279,11 +291,29 @@ void fragment() {
 		}
 
 		// ORGANIC NOISE-FEATHERED GROUND-CONTACT MELT:
-		// Sweeps warm valley scree (Stage II) or deep wind-packed snowdrifts (Stage III) organically up the base!
+		// Sweeps warm valley scree (Stage II), extended green alpine earth/meadow (lower Stage II valleys), or wind-packed snowdrifts (Stage III) organically up the base!
 		float melt_n = s1_fbm(cp.xz * 0.22 + vec2(cp.y * 0.16, -cp.y * 0.12));
 		float melt_lo = mix(0.22, 0.14, snow_on_ground);
 		float base_melt = smoothstep(melt_lo, 0.88, melt_raw + (melt_n - 0.5) * 0.30 + snow_on_ground * wind_aspect * 0.16);
 		vec3 ground_col = mix(scree_rock, snow_col, snow_on_ground);
+		float s2_tl_ceil = g_stage2_y + max(200.0, g_stage3_y - g_stage2_y) * 0.36 + 120.0;
+		if (cp.y < s2_tl_ceil && snow_on_ground < 0.05) {
+			float tl_lim_r = stage1_treeline_limit(cp.xz, g_stage2_y, g_stage3_y);
+			float fbm_e_r = s1_fbm(cp.xz * 0.024 + vec2(4.1, -7.3));
+			float fbm_d_r = s1_fbm(cp.xz * 0.068 + vec2(-8.3, 5.9));
+			float s2_ext_r = smoothstep(g_stage2_y - 16.0, g_stage2_y + 90.0, cp.y);
+			float ny_g = 0.90;
+			float eff_y_r = cp.y - (ny_g - 0.80) * 34.0 + max(0.0, 0.84 - ny_g) * 180.0 * s2_ext_r;
+			float above_tl_r = eff_y_r - tl_lim_r + (fbm_e_r - 0.5) * 14.0 + (fbm_d_r - 0.5) * 5.0;
+			float earth_slope_r = smoothstep(mix(0.28, 0.60, s2_ext_r), mix(0.62, 0.79, s2_ext_r), ny_g);
+			float walk_slope_r = smoothstep(mix(0.42, 0.72, s2_ext_r), mix(0.70, 0.85, s2_ext_r), ny_g);
+			float earth_w_r = (1.0 - smoothstep(8.0, 86.0, above_tl_r + (fbm_e_r - 0.5) * 18.0)) * earth_slope_r;
+			float grass_w_r = (1.0 - smoothstep(-10.0, 24.0, above_tl_r + (fbm_e_r - 0.5) * 9.0)) * walk_slope_r;
+			vec3 earth_base_r = mix(vec3(0.145, 0.108, 0.076), vec3(0.194, 0.162, 0.130), smoothstep(2.0, 44.0, above_tl_r) * 0.62);
+			vec3 meadow_base_r = mix(vec3(0.080, 0.152, 0.112), vec3(0.178, 0.204, 0.126), smoothstep(-48.0, 14.0, above_tl_r) * 0.65);
+			ground_col = mix(ground_col, earth_base_r, earth_w_r * 0.90);
+			ground_col = mix(ground_col, meadow_base_r, grass_w_r * 0.92);
+		}
 		match_col = mix(match_col, ground_col, base_melt * 0.96);
 		out_wn = normalize(mix(out_wn, vec3(0.0, 1.0, 0.0), base_melt * base_melt * 0.36));
 

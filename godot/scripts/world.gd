@@ -286,6 +286,11 @@ func _init_resources() -> void:
 		_load_glb_mesh("res://assets/models/erratic_wide_bench.glb"),       # 10: Extra-wide flat stratified granite bench
 		_load_glb_mesh("res://assets/models/erratic_tall_buttress_a.glb"),  # 11: Tall tapered hillside-embedded mountain rib
 		_load_glb_mesh("res://assets/models/erratic_tall_buttress_b.glb"),  # 12: Stepped twin-fin tall hillside crag
+		_load_glb_mesh("res://assets/models/erratic_square_slab_a.glb"),    # 13: Massive orthogonal flat-topped granite monolith block
+		_load_glb_mesh("res://assets/models/erratic_square_slab_b.glb"),    # 14: Wide stepped twin-block granite terrace
+		_load_glb_mesh("res://assets/models/erratic_wide_ledge_a.glb"),     # 15: Long broad square-shouldered hill-hugging shelf
+		_load_glb_mesh("res://assets/models/erratic_wide_ledge_b.glb"),     # 16: Broad L-corner / bastion square granite block
+		_load_glb_mesh("res://assets/models/erratic_square_companion.glb"), # 17: Chunky square-wide medium partner block
 	]
 	ice_spike_meshes = [
 		_load_glb_mesh("res://assets/models/alpine_ice_shelf_a.glb"),       # 0: Broad wind-fluted glacier blue-ice lens
@@ -715,13 +720,15 @@ func get_ice_factor_at(x: float, y: float) -> float:
 
 
 func _stage1_treeline_limit_at(x: float, z: float) -> float:
-	var wx: float = x + sin(z * 0.0024 + 1.1) * 210.0 + cos(x * 0.0017 - 0.8) * 140.0
-	var wz: float = z + cos(x * 0.0022 - 0.7) * 210.0 + sin(z * 0.0019 + 1.4) * 120.0
-	var w1: float = sin(wx * 0.0036 + wz * 0.0021 + 0.6) * 0.5 + 0.5
-	var w2: float = cos(wx * 0.0064 - wz * 0.0052 + 2.0) * 0.5 + 0.5
-	var w3: float = sin(wx * 0.0135 + wz * 0.0110 - 1.3) * 0.5 + 0.5
-	var blend: float = w1 * 0.52 + w2 * 0.32 + w3 * 0.16
-	return bounds.II + (AscentMath.smoothstep_val(0.14, 0.86, blend) - 0.35) * 96.0
+	var s2_span: float = maxf(200.0, bounds.III - bounds.II)
+	var wx: float = x + sin(z * 0.0020 + 1.1) * 260.0 + cos(x * 0.0015 - 0.8) * 180.0
+	var wz: float = z + cos(x * 0.0019 - 0.7) * 260.0 + sin(z * 0.0016 + 1.4) * 150.0
+	var w1: float = sin(wx * 0.0028 + wz * 0.0017 + 0.6) * 0.5 + 0.5
+	var w2: float = cos(wx * 0.0054 - wz * 0.0044 + 2.0) * 0.5 + 0.5
+	var w3: float = sin(wx * 0.0115 + wz * 0.0095 - 1.3) * 0.5 + 0.5
+	var blend: float = w1 * 0.54 + w2 * 0.30 + w3 * 0.16
+	var wave_t: float = AscentMath.smoothstep_val(0.14, 0.86, blend)
+	return bounds.II + lerpf(s2_span * 0.16, s2_span * 0.31, wave_t)
 
 
 func _stage_border_warp_at(x: float, z: float, phase: float, amp: float) -> float:
@@ -862,16 +869,18 @@ func get_surface_material_at(x: float, y: float, z: float = NAN, normal: Vector3
 			return "snow"
 
 	# 2. Exact mirror of Stage I meadow, pine-duff clearings, winding dirt trails & brown earth transition belt
-	if y < bounds.II + 280.0:
+	var s2_tl_ceil: float = bounds.II + maxf(200.0, bounds.III - bounds.II) * 0.36 + 220.0
+	if y < s2_tl_ceil:
 		var tl_limit: float = _stage1_treeline_limit_at(x, wz)
 		var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
 		var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
 		var edge_jit: float = (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
-		var eff_y: float = y - (ny - 0.80) * 34.0
+		var s2_ext_t: float = AscentMath.smoothstep_val(bounds.II - 16.0, bounds.II + 90.0, y)
+		var eff_y: float = y - (ny - 0.80) * 34.0 + maxf(0.0, 0.84 - ny) * 180.0 * s2_ext_t
 		var above_tl: float = eff_y - tl_limit + edge_jit
 		var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
-		var walk_slope: float = AscentMath.smoothstep_val(0.42, 0.70, ny)
-		var earth_slope: float = AscentMath.smoothstep_val(0.28, 0.62, ny)
+		var walk_slope: float = AscentMath.smoothstep_val(lerpf(0.42, 0.72, s2_ext_t), lerpf(0.70, 0.85, s2_ext_t), ny)
+		var earth_slope: float = AscentMath.smoothstep_val(lerpf(0.28, 0.60, s2_ext_t), lerpf(0.62, 0.79, s2_ext_t), ny)
 
 		var trail_w: float = _stage1_trail_weight_at(x, y, wz) * earth_slope
 		if trail_w > 0.36:
@@ -880,7 +889,7 @@ func get_surface_material_at(x: float, y: float, z: float = NAN, normal: Vector3
 		var grass_zone: float = maxf(1.0 - AscentMath.smoothstep_val(-10.0, 24.0, above_tl + (fbm_edge - 0.5) * 9.0), core_s1)
 		var grass_w: float = grass_zone * walk_slope
 		if grass_w > 0.35:
-			var subalpine_t: float = AscentMath.smoothstep_val(-24.0, 14.0, above_tl) * (1.0 - core_s1)
+			var subalpine_t: float = AscentMath.smoothstep_val(-48.0, 14.0, above_tl) * (1.0 - core_s1)
 			var clearing_n: float = _shader_s1_fbm(x * 0.017 - 11.4, wz * 0.017 + 8.9)
 			var clearing_w: float = AscentMath.smoothstep_val(0.62, 0.82, clearing_n) * core_s1
 			var green_dom: float = grass_w * (1.0 - clearing_w * 0.80) * (1.0 - subalpine_t * 0.55) * (1.0 - trail_w * 0.95)
@@ -941,9 +950,10 @@ func get_terrain_albedo_at(x: float, y: float, z: float, normal: Vector3, mat_na
 			var tl_limit: float = _stage1_treeline_limit_at(x, wz)
 			var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
 			var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
-			var above_tl: float = (y - (ny - 0.80) * 34.0) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+			var s2_ext_t: float = AscentMath.smoothstep_val(bounds.II - 16.0, bounds.II + 90.0, y)
+			var above_tl: float = (y - (ny - 0.80) * 34.0 + maxf(0.0, 0.84 - ny) * 180.0 * s2_ext_t) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
 			var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
-			var subalpine_t: float = AscentMath.smoothstep_val(-24.0, 14.0, above_tl) * (1.0 - core_s1)
+			var subalpine_t: float = AscentMath.smoothstep_val(-48.0, 14.0, above_tl) * (1.0 - core_s1)
 			var subalpine_turf: Color = Color(frosted_sedge.r * 0.88, frosted_sedge.g * 0.88, frosted_sedge.b * 0.88).lerp(alpine_heather, 0.36 + 0.44 * fbm_detail)
 			return meadow_col.lerp(subalpine_turf, subalpine_t * 0.72)
 		"dirt":
@@ -951,7 +961,8 @@ func get_terrain_albedo_at(x: float, y: float, z: float, normal: Vector3, mat_na
 			var tl_limit: float = _stage1_treeline_limit_at(x, wz)
 			var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
 			var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
-			var above_tl: float = (y - (ny - 0.80) * 34.0) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+			var s2_ext_t: float = AscentMath.smoothstep_val(bounds.II - 16.0, bounds.II + 90.0, y)
+			var above_tl: float = (y - (ny - 0.80) * 34.0 + maxf(0.0, 0.84 - ny) * 180.0 * s2_ext_t) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
 			var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
 			var loam_var: float = _shader_s1_fbm(x * 0.026 - 5.2, wz * 0.026 + 8.4)
 			var humic := Color(0.145 + 0.024 * patch_n, 0.108 + 0.019 * patch_n, 0.076 + 0.014 * patch_n)
@@ -983,11 +994,13 @@ func get_terrain_albedo_at(x: float, y: float, z: float, normal: Vector3, mat_na
 			var flat_f: float = AscentMath.smoothstep_val(0.52, 0.78, ny)
 			var rock_flat_f: float = lerpf(AscentMath.smoothstep_val(0.56, 0.84, ny), flat_f, s3_w)
 			var r_col: Color = steep_r.lerp(scree_r, rock_flat_f)
-			if y < bounds.II + 280.0:
+			var s2_tl_ceil_r: float = bounds.II + maxf(200.0, bounds.III - bounds.II) * 0.36 + 220.0
+			if y < s2_tl_ceil_r:
 				var tl_limit: float = _stage1_treeline_limit_at(x, wz)
 				var fbm_edge: float = _shader_s1_fbm(x * 0.024 + 4.1, wz * 0.024 - 7.3)
 				var fbm_detail: float = _shader_s1_fbm(x * 0.068 - 8.3, wz * 0.068 + 5.9)
-				var above_tl: float = (y - (ny - 0.80) * 34.0) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
+				var s2_ext_t: float = AscentMath.smoothstep_val(bounds.II - 16.0, bounds.II + 90.0, y)
+				var above_tl: float = (y - (ny - 0.80) * 34.0 + maxf(0.0, 0.84 - ny) * 180.0 * s2_ext_t) - tl_limit + (fbm_edge - 0.5) * 14.0 + (fbm_detail - 0.5) * 5.0
 				var core_s1: float = 1.0 - AscentMath.smoothstep_val(bounds.II - 58.0, bounds.II - 40.0, y)
 				var foothill_warm: float = (1.0 - AscentMath.smoothstep_val(24.0, 165.0, above_tl + (fbm_edge - 0.5) * 28.0)) * AscentMath.smoothstep_val(0.36, 0.78, ny) * (1.0 - core_s1)
 				var patina: Color = Color(0.188, 0.168, 0.144).lerp(Color(0.168, 0.162, 0.136), fbm_detail)
@@ -1227,7 +1240,8 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		if pm != null:
 			pm.set_shader_parameter("u_prop_fade_start", prop_fade_s)
 			pm.set_shader_parameter("u_prop_fade_end", prop_fade_e)
-	var dy_above_forest: float = maxf(0.0, py - (bounds.II + 30.0))
+	var s2_ext_max: float = maxf(200.0, bounds.III - bounds.II) * 0.34 + 60.0
+	var dy_above_forest: float = maxf(0.0, py - (bounds.II + s2_ext_max))
 	var sphere_horiz_max: float = sqrt(maxf(0.0, pow(settings.render_distance * 0.88, 2.0) - dy_above_forest * dy_above_forest))
 	var far_forest_dist: float = minf(clampf(settings.render_distance * 0.84, 320.0, 840.0), maxf(near_prop_dist, sphere_horiz_max - 45.0))
 	var prop_dist: float = maxf(far_forest_dist, rock_prop_dist)
@@ -1249,7 +1263,7 @@ func update_streaming_chunks(px: float, py: float, instant: bool = false, _max_b
 		var near_d_sq: float = near_prop_dist * near_prop_dist
 		var rock_d_sq: float = rock_prop_dist * rock_prop_dist
 		var far_d_sq: float = far_forest_dist * far_forest_dist
-		var forest_y_ceil: float = bounds.II + 92.0
+		var forest_y_ceil: float = bounds.II + s2_ext_max + 40.0
 		for dz in range(-rad, rad + 1):
 			var cz_c: int = cur_cz + dz
 			if cz_c > 4:
