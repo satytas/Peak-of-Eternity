@@ -596,12 +596,12 @@ func on_hud_updated(snap: Dictionary) -> void:
 
 	if is_instance_valid(_keys_hint_lbl):
 		if in_car_val:
-			_keys_hint_lbl.text = "E: Stand Up · Scroll: Cockpit · M: Model · R: Spikes · Shift: Boost · Z: Lights"
+			_keys_hint_lbl.text = "E: Stand Up · Scroll: Cockpit · U: Texture · P: Poly · R: Spikes · Shift: Boost · Z: Lights"
 
 		elif car_near_val:
-			_keys_hint_lbl.text = "E: Doors / Cabinet / Drive at Wheel · X: Spawn Crawler (Creative Mode) · U: Texture · M: Model · Tab: Settings"
+			_keys_hint_lbl.text = "E: Doors / Cabinet / Drive at Wheel · X: Spawn Crawler (Creative Mode) · U: Texture · P: Poly · Tab: Settings"
 		else:
-			_keys_hint_lbl.text = "X: Spawn Crawler (Creative Mode) · U: Texture · M: Model · T: Wind · H: Keys · Tab: Settings"
+			_keys_hint_lbl.text = "X: Spawn Crawler (Creative Mode) · U: Texture · P: Poly · T: Wind · H: Keys · Tab: Settings"
 
 	if is_instance_valid(_car_toggle_btn):
 		_car_toggle_btn.text = "Stand Up (E)" if in_car_val else ("Summon Crawler (X · Creative)" if car_near_val else "Spawn Crawler (X · Creative)")
@@ -611,6 +611,10 @@ func on_hud_updated(snap: Dictionary) -> void:
 		_settings.vehicle_model = clampi(int(snap["vehicle_model"]), 0, 2)
 		if is_instance_valid(_vehicle_model_btn):
 			_vehicle_model_btn.text = "Crawler Model: %s (M)" % VehicleMeshBuilder.get_model_label(_settings.vehicle_model)
+	if snap.has("terrain_texture_enabled"):
+		_settings.terrain_texture_enabled = bool(snap["terrain_texture_enabled"])
+		if is_instance_valid(_ground_tex_btn):
+			_ground_tex_btn.text = "Ground Texture: ON (U)" if _settings.terrain_texture_enabled else "Ground Texture: OFF (U)"
 	if snap.has("rover_texture_enabled"):
 		_settings.rover_texture_enabled = bool(snap["rover_texture_enabled"])
 		if is_instance_valid(_rover_tex_btn):

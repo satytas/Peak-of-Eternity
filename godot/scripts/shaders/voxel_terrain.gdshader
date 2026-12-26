@@ -209,6 +209,22 @@ vec3 triplanar_col(sampler2D tex, vec3 p, vec3 bw, float sc) {
 		+ texture(tex, p.xy * sc).rgb * bw.z;
 }
 
+vec3 triplanar_col_dual(sampler2D tex, vec3 p, vec3 bw, float sc_near, float macro_t) {
+	vec3 c_near = triplanar_col(tex, p, bw, sc_near);
+	if (macro_t <= 0.01) {
+		return c_near;
+	}
+	vec3 c_far = triplanar_col(tex, p, bw, sc_near * 0.35);
+	return mix(c_near, c_far, macro_t);
+}
+
+vec3 pbr_value_mod(vec3 c_tex, float neutral_luma, float contrast, float hue_keep) {
+	float luma = dot(c_tex, vec3(0.299, 0.587, 0.114));
+	float rel = clamp(1.0 + (luma - neutral_luma) * contrast, 0.52, 1.48);
+	vec3 hue_norm = c_tex / max(0.08, luma);
+	return mix(vec3(rel), hue_norm * rel, hue_keep);
+}
+
 vec3 triplanar_nrm_pert(sampler2D tex, vec3 p, vec3 bw, float sc) {
 	vec2 nx_s = texture(tex, p.zy * sc).rg * 2.0 - 1.0;
 	vec2 ny_s = texture(tex, p.xz * sc).rg * 2.0 - 1.0;
@@ -499,8 +515,10 @@ void fragment() {
 	float surface_pat = 0.5;
 	float pbr_rough_override = -1.0;
 	if (u_pbr_enabled > 0.5 && tex_on > 0.01) {
-		float pbr_fade = (1.0 - smoothstep(140.0, 420.0, cam_dist)) * tex_on;
-		float nrm_fade = (1.0 - smoothstep(55.0, 210.0, cam_dist)) * tex_on;
+		// Dual-scale near->macro sampling stays continuous all the way to the horizon (ZERO disappearing ring!)
+		float macro_t = smoothstep(90.0, 260.0, cam_dist);
+		float vista_str = mix(1.0, 0.58, smoothstep(240.0, 760.0, cam_dist)) * tex_on;
+		float nrm_fade = (1.0 - smoothstep(75.0, 320.0, cam_dist)) * tex_on;
 		vec3 bw = pow(abs(wn), vec3(6.0));
 		bw /= max(0.001, bw.x + bw.y + bw.z);
 
@@ -514,56 +532,56 @@ void fragment() {
 		float rgh_acc = 0.0;
 		float rgh_w = 0.0;
 
-		if (w_rock > 0.02 && pbr_fade > 0.01) {
-			vec3 c_rock = triplanar_col(u_cliff_col, wp, bw, 0.075);
-			col = mix(col, col * mix(vec3(0.55), c_rock * 1.85, 0.72), w_rock * 0.78 * pbr_fade);
-			rgh_acc += triplanar_col(u_cliff_rgh, wp, bw, 0.075).r * w_rock;
+		if (w_rock > 0.02) {
+			vec3 c_rock = triplanar_col_dual(u_cliff_col, wp, bw, 0.070, macro_t);
+			col = mix(col, col * pbr_value_mod(c_rock, 0.42, 0.92 * vista_str, 0.14), w_rock * 0.88 * tex_on);
+			rgh_acc += triplanar_col_dual(u_cliff_rgh, wp, bw, 0.070, macro_t).r * w_rock;
 			rgh_w += w_rock;
 			if (nrm_fade > 0.01) {
-				nrm_acc += triplanar_nrm_pert(u_cliff_nrm, wp, bw, 0.075) * (0.36 * nrm_fade * w_rock);
+				nrm_acc += triplanar_nrm_pert(u_cliff_nrm, wp, bw, 0.070) * (0.34 * nrm_fade * w_rock);
 			}
 		}
-		if (w_grass > 0.02 && pbr_fade > 0.01) {
-			vec3 c_grass = triplanar_col(u_grass_col, wp, bw, 0.16);
-			col = mix(col, col * mix(vec3(0.62), c_grass * 2.10, 0.70), w_grass * 0.75 * pbr_fade);
+		if (w_grass > 0.02) {
+			vec3 c_grass = triplanar_col_dual(u_grass_col, wp, bw, 0.15, macro_t);
+			col = mix(col, col * pbr_value_mod(c_grass, 0.36, 0.85 * vista_str, 0.22), w_grass * 0.82 * tex_on);
 			rgh_acc += 0.90 * w_grass;
 			rgh_w += w_grass;
 			if (nrm_fade > 0.01) {
-				nrm_acc += triplanar_nrm_pert(u_grass_nrm, wp, bw, 0.16) * (0.28 * nrm_fade * w_grass);
+				nrm_acc += triplanar_nrm_pert(u_grass_nrm, wp, bw, 0.15) * (0.26 * nrm_fade * w_grass);
 			}
 		}
-		if (w_dirt > 0.02 && pbr_fade > 0.01) {
-			vec3 c_dirt = triplanar_col(u_dirt_col, wp, bw, 0.18);
-			col = mix(col, col * mix(vec3(0.58), c_dirt * 2.00, 0.74), w_dirt * 0.80 * pbr_fade);
+		if (w_dirt > 0.02) {
+			vec3 c_dirt = triplanar_col_dual(u_dirt_col, wp, bw, 0.17, macro_t);
+			col = mix(col, col * pbr_value_mod(c_dirt, 0.38, 0.90 * vista_str, 0.24), w_dirt * 0.84 * tex_on);
 			rgh_acc += 0.92 * w_dirt;
 			rgh_w += w_dirt;
 			if (nrm_fade > 0.01) {
-				nrm_acc += triplanar_nrm_pert(u_dirt_nrm, wp, bw, 0.18) * (0.34 * nrm_fade * w_dirt);
+				nrm_acc += triplanar_nrm_pert(u_dirt_nrm, wp, bw, 0.17) * (0.32 * nrm_fade * w_dirt);
 			}
 		}
-		if (w_snow > 0.02 && pbr_fade > 0.01) {
-			vec3 c_snow = triplanar_col(u_snow_col, wp, bw, 0.10);
-			col = mix(col, col * mix(vec3(0.84), c_snow * 1.18, 0.65), w_snow * 0.72 * pbr_fade);
-			rgh_acc += triplanar_col(u_snow_rgh, wp, bw, 0.10).r * w_snow;
+		if (w_snow > 0.02) {
+			vec3 c_snow = triplanar_col_dual(u_snow_col, wp, bw, 0.095, macro_t);
+			col = mix(col, col * pbr_value_mod(c_snow, 0.72, 0.65 * vista_str, 0.06), w_snow * 0.78 * tex_on);
+			rgh_acc += triplanar_col_dual(u_snow_rgh, wp, bw, 0.095, macro_t).r * w_snow;
 			rgh_w += w_snow;
 			if (nrm_fade > 0.01) {
-				nrm_acc += triplanar_nrm_pert(u_snow_nrm, wp, bw, 0.10) * (0.24 * nrm_fade * w_snow);
+				nrm_acc += triplanar_nrm_pert(u_snow_nrm, wp, bw, 0.095) * (0.22 * nrm_fade * w_snow);
 			}
 		}
-		if (w_ice > 0.02 && pbr_fade > 0.01) {
-			vec3 c_ice = triplanar_col(u_ice_col, wp, bw, 0.12);
-			col = mix(col, mix(col, c_ice * vec3(0.76, 0.92, 1.05), 0.55), w_ice * 0.78 * pbr_fade);
+		if (w_ice > 0.02) {
+			vec3 c_ice = triplanar_col_dual(u_ice_col, wp, bw, 0.12, macro_t);
+			col = mix(col, col * pbr_value_mod(c_ice, 0.56, 0.85 * vista_str, 0.25), w_ice * 0.84 * tex_on);
 			rgh_acc += 0.28 * w_ice;
 			rgh_w += w_ice;
 			if (nrm_fade > 0.01) {
-				nrm_acc += triplanar_nrm_pert(u_ice_nrm, wp, bw, 0.12) * (0.32 * nrm_fade * w_ice);
+				nrm_acc += triplanar_nrm_pert(u_ice_nrm, wp, bw, 0.12) * (0.30 * nrm_fade * w_ice);
 			}
 		}
 		if (dot(nrm_acc, nrm_acc) > 1e-6) {
 			wn = normalize(wn + nrm_acc);
 		}
 		if (rgh_w > 0.02) {
-			pbr_rough_override = clamp(mix(0.85, rgh_acc / rgh_w, pbr_fade), 0.22, 0.98);
+			pbr_rough_override = clamp(mix(0.86, rgh_acc / rgh_w, tex_on), 0.22, 0.98);
 		}
 	} else if (dist_atten > 0.01 && ice_w < 0.45) {
 		vec3 bw = pow(abs(wn), vec3(6.0));

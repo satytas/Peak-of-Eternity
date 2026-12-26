@@ -139,8 +139,8 @@ static func ensure_input_map() -> void:
 	_bind_keys("crouch", [KEY_C, KEY_CTRL])
 	_bind_keys("toggle_car", [KEY_X])
 	_bind_keys("interact_vehicle", [KEY_E])
-	_bind_keys("cycle_vehicle_model", [KEY_M])
 	_bind_keys("toggle_rover_texture", [KEY_U])
+	_bind_keys("toggle_poly_faces", [KEY_P])
 	_bind_keys("toggle_headlights", [KEY_Z])
 	_bind_keys("toggle_picks", [KEY_Q])
 	_bind_keys("use_rope", [KEY_R])
@@ -1042,11 +1042,23 @@ func cycle_vehicle_model() -> void:
 
 
 func toggle_rover_texture() -> void:
-	settings.rover_texture_enabled = not settings.rover_texture_enabled
+	var next_on: bool = not settings.terrain_texture_enabled
+	settings.terrain_texture_enabled = next_on
+	settings.rover_texture_enabled = next_on
 	settings.save_to_disk()
+	RenderingServer.global_shader_parameter_set("g_terrain_tex_enabled", 1.0 if next_on else 0.0)
 	if rover != null:
-		rover.set_texture_enabled(settings.rover_texture_enabled)
-	badge_triggered.emit("Rover Texture: ON (PBR)" if settings.rover_texture_enabled else "Rover Texture: OFF (Flat Low-Poly)")
+		rover.set_texture_enabled(next_on)
+	badge_triggered.emit("Textures: ON" if next_on else "Textures: OFF (Flat Low-Poly)")
+	_emit_hud_immediate()
+
+
+func toggle_poly_faces() -> void:
+	var next_poly: float = 0.0 if settings.poly_faceting > 0.05 else 0.85
+	settings.poly_faceting = next_poly
+	settings.save_to_disk()
+	RenderingServer.global_shader_parameter_set("g_poly_faceting", next_poly)
+	badge_triggered.emit("Poly Faces: ON" if next_poly > 0.05 else "Poly Faces: OFF (Smooth)")
 	_emit_hud_immediate()
 
 
@@ -1246,11 +1258,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					badge_triggered.emit("Rear Double Doors Closed")
 				_emit_hud_immediate()
 				return
-	elif event.is_action_pressed("cycle_vehicle_model"):
-		cycle_vehicle_model()
-		return
 	elif event.is_action_pressed("toggle_rover_texture"):
 		toggle_rover_texture()
+		return
+	elif event.is_action_pressed("toggle_poly_faces"):
+		toggle_poly_faces()
 		return
 	elif event.is_action_pressed("toggle_headlights"):
 		if in_car and rover != null:
@@ -2099,6 +2111,8 @@ func _emit_hud(
 		"car_igniting": (rover.ignition_timer > 0.0) if rover != null else false,
 		"car_lights": rover.headlights_on if rover != null else false,
 		"vehicle_model": settings.vehicle_model,
+		"terrain_texture_enabled": settings.terrain_texture_enabled,
 		"rover_texture_enabled": settings.rover_texture_enabled,
+		"poly_faceting": settings.poly_faceting,
 		"car_airborne": (in_car and rover != null and not rover.grounded),
 	})
