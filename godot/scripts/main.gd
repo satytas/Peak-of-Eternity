@@ -66,6 +66,12 @@ func _ready() -> void:
 	add_child(texture_swapper)
 	texture_swapper.setup(world, player)
 	player.texture_swapper_toggled.connect(texture_swapper.toggle_panel)
+	player.terrain_lab_toggled.connect(func() -> void:
+		if player.terrain_lab_open:
+			hud.close_terrain_studio()
+		else:
+			hud.open_terrain_studio()
+	)
 	texture_swapper.visibility_changed_custom.connect(func(is_open: bool) -> void: player.texture_swapper_open = is_open)
 
 	player.hud_updated.connect(hud.on_hud_updated)

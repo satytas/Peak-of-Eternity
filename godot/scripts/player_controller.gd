@@ -8,6 +8,7 @@ signal impact_flashed()
 signal help_toggled()
 signal terrain_lab_escape()
 signal texture_swapper_toggled()
+signal terrain_lab_toggled()
 
 const PLAYER_RADIUS: float = 0.42
 const EYE_HEIGHT: float = 1.65
@@ -143,7 +144,10 @@ static func ensure_input_map() -> void:
 	_bind_keys("interact_vehicle", [KEY_E])
 	_bind_keys("toggle_rover_texture", [KEY_U])
 	_bind_keys("toggle_poly_faces", [KEY_P])
-	_bind_keys("toggle_texture_swapper", [KEY_K])
+	_bind_keys("toggle_terrain_inspector", [KEY_F1])
+	_bind_keys("toggle_chunk_debug", [KEY_F2])
+	_bind_keys("toggle_terrain_lab", [KEY_F3])
+	_bind_keys("toggle_texture_swapper", [KEY_F4])
 	_bind_keys("toggle_headlights", [KEY_Z])
 	_bind_keys("toggle_picks", [KEY_Q])
 	_bind_keys("use_rope", [KEY_R])
@@ -153,8 +157,6 @@ static func ensure_input_map() -> void:
 	_bind_keys("toggle_fly", [KEY_F])
 	_bind_keys("cycle_speed", [KEY_V])
 	_bind_keys("trigger_storm", [KEY_T])
-	_bind_keys("toggle_chunk_debug", [KEY_F3])
-	_bind_keys("toggle_terrain_inspector", [KEY_F4])
 	_bind_keys("toggle_origin_debug", [KEY_F5])
 	_bind_keys("toggle_voxel_lods", [KEY_L])
 	_bind_keys("toggle_fullscreen", [KEY_F11])
@@ -660,23 +662,23 @@ func cycle_terrain_inspector(turn_off: bool = false) -> void:
 
 	match terrain_debug_mode:
 		0:
-			badge_triggered.emit("Terrain Inspector: OFF (F4)")
+			badge_triggered.emit("Terrain Inspector: OFF (F1)")
 		1:
-			_inspector_title.text = "F4 TERRAIN INSPECTOR [1/4] — KINK & FOLD DETECTOR  (F4: Next · Shift+F4: Off)"
+			_inspector_title.text = "F1 TERRAIN INSPECTOR [1/4] — KINK & FOLD DETECTOR  (F1: Next · Shift+F1: Off)"
 			_inspector_legend.text = "GREEN <10° Clean  |  YELLOW 10–20° Ridge  |  RED 20–35° Sharp Kink  |  MAGENTA >35° Fold/Pinch  |  Grid = 2.25m"
-			badge_triggered.emit("Terrain Inspector [1/4]: Kink & Fold Detector (F4: Cycle · Shift+F4: Off)")
+			badge_triggered.emit("Terrain Inspector [1/4]: Kink & Fold Detector (F1: Cycle · Shift+F1: Off)")
 		2:
-			_inspector_title.text = "F4 TERRAIN INSPECTOR [2/4] — SLOPE & OVERHANG FOLD MAP  (F4: Next · Shift+F4: Off)"
+			_inspector_title.text = "F1 TERRAIN INSPECTOR [2/4] — SLOPE & OVERHANG FOLD MAP  (F1: Next · Shift+F1: Off)"
 			_inspector_legend.text = "GREEN Walkable  |  YELLOW Scramble  |  ORANGE Cliff  |  CYAN Vertical Lip  |  MAGENTA Overhang Fold  |  Grid = 2.25m"
-			badge_triggered.emit("Terrain Inspector [2/4]: Slope & Overhang Map (F4: Cycle · Shift+F4: Off)")
+			badge_triggered.emit("Terrain Inspector [2/4]: Slope & Overhang Map (F1: Cycle · Shift+F1: Off)")
 		3:
-			_inspector_title.text = "F4 TERRAIN INSPECTOR [3/4] — CHUNK & LOD SEAM MAP  (F4: Next · Shift+F4: Off)"
+			_inspector_title.text = "F1 TERRAIN INSPECTOR [3/4] — CHUNK & LOD SEAM MAP  (F1: Next · Shift+F1: Off)"
 			_inspector_legend.text = "Tint = 36m LOD0 Chunk  |  YELLOW Line = 36m Chunk Seam  |  CYAN Line = 72m LOD1 Seam  |  Grid = 2.25m"
-			badge_triggered.emit("Terrain Inspector [3/4]: Chunk & LOD Seam Map (F4: Cycle · Shift+F4: Off)")
+			badge_triggered.emit("Terrain Inspector [3/4]: Chunk & LOD Seam Map (F1: Cycle · Shift+F1: Off)")
 		4:
-			_inspector_title.text = "F4 TERRAIN INSPECTOR [4/4] — SMOOTH SDF NORMALS + VOXEL GRID  (F4: Next · Shift+F4: Off)"
+			_inspector_title.text = "F1 TERRAIN INSPECTOR [4/4] — SMOOTH SDF NORMALS + VOXEL GRID  (F1: Next · Shift+F1: Off)"
 			_inspector_legend.text = "RGB = Smooth SDF Normal (X=Red, Y=Green, Z=Blue)  |  Dark Grid = 2.25m Voxel Cells"
-			badge_triggered.emit("Terrain Inspector [4/4]: Smooth Normals + Voxel Grid (F4: Cycle · Shift+F4: Off)")
+			badge_triggered.emit("Terrain Inspector [4/4]: Smooth Normals + Voxel Grid (F1: Cycle · Shift+F1: Off)")
 	_update_inspector_probe()
 
 
@@ -1267,6 +1269,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("toggle_poly_faces"):
 		toggle_poly_faces()
 		return
+	elif event.is_action_pressed("toggle_terrain_lab"):
+		terrain_lab_toggled.emit()
+		return
 	elif event.is_action_pressed("toggle_texture_swapper"):
 		texture_swapper_toggled.emit()
 		return
@@ -1348,7 +1353,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			regen_delay = 0.0
 			left_stamina = max_stamina
 			right_stamina = max_stamina
-			badge_triggered.emit("Dev Mode: ON (F: Fly · V: Speed · Z: Floodlight · F3: Chunks · F4: Inspect · L: LODs)")
+			badge_triggered.emit("Dev Mode: ON (F: Fly · V: Speed · Z: Floodlight · F1: Inspector · F2: Chunks · F3: Terrain Lab · F4: Tex Lab)")
 		else:
 			dev_light_on = false
 			badge_triggered.emit("Dev Mode: OFF")

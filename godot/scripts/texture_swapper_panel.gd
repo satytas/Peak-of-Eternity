@@ -119,7 +119,7 @@ func _build_ui() -> void:
 	var hdr := HBoxContainer.new()
 	vb.add_child(hdr)
 	var title := Label.new()
-	title.text = "LIVE TEXTURE SWAPPER (K)"
+	title.text = "LIVE TEXTURE SWAPPER (F4)"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_size_override("font_size", 15)
 	title.add_theme_color_override("font_color", Color(0.95, 0.84, 0.52))
